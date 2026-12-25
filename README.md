@@ -24,14 +24,17 @@ Alpha. Single-role pools with one EPP replica.
 ## Use
 
 ```shell
-kubectl kustomize config | kubectl -n <namespace> apply -f -
+helm upgrade --install llm-d-rollout config/charts/llm-d-rollout -n <namespace> \
+  --set prometheusURL=<url> --set 'eppConfigMaps={<epp-configmap>}'
 kubectl -n <namespace> apply -f config/samples/inferencecanary.yaml
 ```
 
-Set the namespace, image, `PROMETHEUS_URL`, and the ConfigMap name in
-`config/rbac/rbac.yaml` with an overlay.
-Apply `config/rbac/prune-history.yaml` only with `promotion.keepHistory`, which
-deletes replaced Deployments.
+- The controller watches only its own namespace and may edit only the listed
+  ConfigMaps.
+- `promotion.keepHistory` needs `pruneHistory: true`, which allows deleting
+  replaced Deployments.
+- Helm installs the CRD once and never updates it. When it changes, run
+  `kubectl apply --server-side --force-conflicts -f config/charts/llm-d-rollout/crds`.
 
 Start a rollout by pointing `spec.canary.deploymentRef` at a new Deployment
 with zero replicas. On creation, the only running Deployment in the screener
@@ -93,12 +96,13 @@ holds its share until there is enough traffic.
 make generate   # CRD and deepcopy; run it first in a new checkout, deepcopy is not committed
 make build      # bin/manager
 make test       # unit and integration tests with the race detector
+make verify-chart # lint the chart and validate what it renders
 make e2e        # acceptance scenarios on a k3s cluster
 make e2e-router # render test/e2e/testdata/router.yaml from the llm-d-router chart
 ```
 
 - Unit tests sit next to the code and cover analysis and the state machine.
-- `test/integration` runs the controller binary with its RBAC against a real
+- `test/integration` runs the controller binary with the chart's RBAC against a real
   API server; pods and Prometheus are simulated. It needs no Docker. The first
   run downloads the API server and etcd.
 - `test/e2e` needs only Go and Docker. It starts k3s in a container and removes

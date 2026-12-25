@@ -1,0 +1,6 @@
+apiVersion: v2
+name: llm-d-rollout
+description: Cache-aware canary rollouts of model servers behind the llm-d router
+type: application
+version: 0.0.0
+appVersion: "0.0.0"

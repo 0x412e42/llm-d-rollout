@@ -14,7 +14,6 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	eventsv1 "k8s.io/api/events/v1"
-	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -62,25 +61,27 @@ func (n Namespace) CreateFromFile(path string, oldnew ...string) {
 	if err != nil {
 		n.T.Fatal(err)
 	}
-	decoder := yaml.NewYAMLOrJSONDecoder(strings.NewReader(strings.NewReplacer(oldnew...).Replace(string(content))), 4096)
+	n.CreateAll(strings.NewReplacer(oldnew...).Replace(string(content)))
+}
+
+func (n Namespace) CreateAll(manifests string) {
+	n.T.Helper()
+	decoder := yaml.NewYAMLOrJSONDecoder(strings.NewReader(manifests), 4096)
 	for {
 		object := &unstructured.Unstructured{}
 		if err := decoder.Decode(object); errors.Is(err, io.EOF) {
 			return
 		} else if err != nil {
-			n.T.Fatalf("decode %s: %v", path, err)
+			n.T.Fatalf("decode manifests: %v", err)
 		}
 		if len(object.Object) == 0 {
 			continue
 		}
-		n.place(object)
-		if err := n.Kube.Create(n.T.Context(), object); err != nil {
-			n.T.Fatalf("create %s %s from %s: %v", object.GetKind(), object.GetName(), path, err)
-		}
+		n.createInNamespace(object)
 	}
 }
 
-func (n Namespace) place(object *unstructured.Unstructured) {
+func (n Namespace) createInNamespace(object *unstructured.Unstructured) {
 	n.T.Helper()
 	namespaced, err := n.Kube.IsObjectNamespaced(object)
 	if err != nil {
@@ -89,21 +90,8 @@ func (n Namespace) place(object *unstructured.Unstructured) {
 	if namespaced && object.GetNamespace() == "" {
 		object.SetNamespace(n.Name)
 	}
-	subjects, found, err := unstructured.NestedSlice(object.Object, "subjects")
-	if err != nil {
-		n.T.Fatal(err)
-	}
-	if !found {
-		return
-	}
-	for _, subject := range subjects {
-		fields := subject.(map[string]any)
-		if fields["kind"] == rbacv1.ServiceAccountKind && fields["namespace"] == nil {
-			fields["namespace"] = n.Name
-		}
-	}
-	if err := unstructured.SetNestedSlice(object.Object, subjects, "subjects"); err != nil {
-		n.T.Fatal(err)
+	if err := n.Kube.Create(n.T.Context(), object); err != nil {
+		n.T.Fatalf("create %s %s: %v", object.GetKind(), object.GetName(), err)
 	}
 }
 

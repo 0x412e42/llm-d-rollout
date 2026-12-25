@@ -1,0 +1,31 @@
+image:
+  registry: ""
+  repository: inference-canary
+  tag: dev
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+
+# REQUIRED, for example http://prometheus.monitoring.svc:9090
+prometheusURL: ""
+
+# REQUIRED. Names of the Endpoint Picker ConfigMaps the controller may edit:
+# every spec.epp.configMap.name in the release namespace.
+eppConfigMaps: []
+
+# Allows deleting replaced Deployments, which promotion.keepHistory needs.
+pruneHistory: false
+
+# Replicas above 1 stand by until the leader is gone.
+replicas: 1
+
+podLabels: {}
+podAnnotations: {}
+
+resources:
+  requests: {cpu: 20m, memory: 64Mi}
+  limits: {memory: 256Mi}
+
+nodeSelector: {}
+affinity: {}
+tolerations: []

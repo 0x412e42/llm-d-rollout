@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"testing"
 
@@ -36,9 +37,10 @@ var (
 	eppImage        = os.Getenv("EPP_IMAGE")
 	controllerImage = cmp.Or(os.Getenv("IMAGE"), "inference-canary:dev")
 
-	kube      client.Client
-	apiServer *http.Client
-	apiURL    string
+	kube           client.Client
+	kubeconfigPath string
+	apiServer      *http.Client
+	apiURL         string
 )
 
 func TestMain(m *testing.M) {
@@ -75,6 +77,15 @@ func run(m *testing.M) (code int, err error) {
 	}
 	kubeconfig, err := cluster.GetKubeConfig(ctx)
 	if err != nil {
+		return 0, err
+	}
+	directory, err := os.MkdirTemp("", "llm-d-rollout-e2e-")
+	if err != nil {
+		return 0, err
+	}
+	defer os.RemoveAll(directory)
+	kubeconfigPath = filepath.Join(directory, "kubeconfig")
+	if err := os.WriteFile(kubeconfigPath, kubeconfig, 0o600); err != nil {
 		return 0, err
 	}
 	config, err := clientcmd.RESTConfigFromKubeConfig(kubeconfig)

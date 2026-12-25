@@ -15,7 +15,6 @@ const degradeAtStep = 5
 
 func TestRollouts(t *testing.T) {
 	cluster := testkube.Namespace{T: t, Kube: kube}
-	cluster.CreateFromFile("../../config/crd/rollout.llm-d.ai_inferencecanaries.yaml")
 	cluster.CreateFromFile("testdata/prometheus.yaml")
 
 	t.Run("healthy_cold_canary_is_promoted", testPromotion)

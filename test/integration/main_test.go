@@ -52,7 +52,7 @@ func run(m *testing.M) (code int, err error) {
 		return 0, err
 	}
 	cluster = &envtest.Environment{
-		CRDDirectoryPaths:           []string{"../../config/crd"},
+		CRDDirectoryPaths:           []string{testkube.Chart + "/crds"},
 		ErrorIfCRDPathMissing:       true,
 		DownloadBinaryAssets:        true,
 		DownloadBinaryAssetsVersion: "v" + kubernetesVersion,

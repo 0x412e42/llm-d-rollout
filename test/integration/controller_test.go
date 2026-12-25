@@ -10,10 +10,11 @@ import (
 	"testing"
 
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
+
+	"llm-d-rollout/test/internal/testkube"
 )
 
-// controller is a manager process that runs with the permissions of
-// config/rbac/rbac.yaml.
+// controller is a manager process that runs with the permissions of the chart.
 type controller struct {
 	t          *testing.T
 	pool       *pool
@@ -24,8 +25,9 @@ type controller struct {
 
 func startController(t *testing.T, p *pool) *controller {
 	t.Helper()
-	p.CreateFromFile("../../config/rbac/rbac.yaml")
-	user, err := addUser("system:serviceaccount:" + p.Name + ":inference-canary")
+	p.CreateAll(testkube.Helm(t, "template", testkube.Release, testkube.Chart, "--namespace="+p.Name,
+		"--show-only=templates/rbac.yaml", "--set=eppConfigMaps={router-epp},prometheusURL="+p.metrics.URL))
+	user, err := addUser("system:serviceaccount:" + p.Name + ":" + testkube.Release)
 	if err != nil {
 		t.Fatal(err)
 	}

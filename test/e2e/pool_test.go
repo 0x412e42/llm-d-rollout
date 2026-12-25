@@ -21,7 +21,6 @@ import (
 	"llm-d-rollout/test/internal/testkube"
 )
 
-// pool is a namespace with its own Endpoint Picker, simulators, and controller.
 type pool struct {
 	testkube.Namespace
 	load *load
@@ -32,14 +31,13 @@ func newPool(t *testing.T, namespace string) *pool {
 	p := &pool{Namespace: testkube.NewNamespace(t, kube, namespace)}
 	t.Cleanup(p.dumpOnFailure)
 
-	p.CreateFromFile("../../config/rbac/rbac.yaml")
-	p.CreateFromFile("../../config/manager/manager.yaml", "inference-canary:dev", controllerImage)
+	p.installController()
 	p.CreateFromFile("testdata/router.yaml", "e2e-namespace", namespace, "e2e/epp-image:placeholder", eppImage)
 	p.CreateFromFile("testdata/sim.yaml", "VERSION", "v1", "REPLICAS", "2")
 	p.CreateFromFile("testdata/sim.yaml", "VERSION", "v2", "REPLICAS", "0")
 	p.CreateFromFile("testdata/stray.yaml")
 	p.CreateFromFile("testdata/canary.yaml")
-	for _, name := range []string{"sim-v1", "router-epp", "inference-canary"} {
+	for _, name := range []string{"sim-v1", "router-epp", testkube.Release} {
 		p.waitForDeployment(name)
 	}
 	p.WaitForPhase(time.Minute, "Stable")
@@ -52,6 +50,14 @@ func newPool(t *testing.T, namespace string) *pool {
 		return nil
 	})
 	return p
+}
+
+func (p *pool) installController() {
+	p.T.Helper()
+	tag := strings.LastIndex(controllerImage, ":")
+	testkube.Helm(p.T, "install", testkube.Release, testkube.Chart, "--kubeconfig="+kubeconfigPath, "--namespace="+p.Name,
+		"--set=image.repository="+controllerImage[:tag], "--set=image.tag="+controllerImage[tag+1:],
+		"--set=eppConfigMaps={router-epp}", "--set=prometheusURL=http://prometheus.monitoring.svc:9090")
 }
 
 func (p *pool) waitForDeployment(name string) {
@@ -76,7 +82,7 @@ func (p *pool) pods(labels client.MatchingLabels) []corev1.Pod {
 
 func (p *pool) killController() {
 	p.T.Helper()
-	for _, pod := range p.pods(client.MatchingLabels{"app.kubernetes.io/name": "inference-canary"}) {
+	for _, pod := range p.pods(client.MatchingLabels{"app.kubernetes.io/instance": testkube.Release}) {
 		if err := kube.Delete(p.T.Context(), &pod, client.GracePeriodSeconds(0)); err != nil {
 			p.T.Fatal(err)
 		}
@@ -149,7 +155,6 @@ func (p *pool) dumpOnFailure() {
 	if !p.T.Failed() {
 		return
 	}
-	// The test context is already canceled.
 	ctx := context.Background()
 	var events eventsv1.EventList
 	if err := kube.List(ctx, &events, client.InNamespace(p.Name)); err != nil {
