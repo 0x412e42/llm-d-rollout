@@ -1,0 +1,8 @@
+*
+!Makefile
+!go.mod
+!go.sum
+!api
+!cmd
+!internal
+**/zz_generated.*

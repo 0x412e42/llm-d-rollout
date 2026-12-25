@@ -1,0 +1,46 @@
+router:
+  modelServers:
+    matchLabels: {app: sim}
+    type: vllm
+    protocol: http
+    targetPorts: [{number: 8000}]
+  inferencePool: {create: false}
+  epp:
+    image: {registry: ghcr.io/llm-d, repository: llm-d-router-endpoint-picker, tag: dev, pullPolicy: Never}
+    podAnnotations: {e2e/scrape: "true", e2e/port: "9090"}
+    resources: {requests: {cpu: 50m, memory: 128Mi}}
+    flags:
+      allow-experimental-plugins: true
+      watch-config-file: true
+      metrics-endpoint-auth: false
+    pluginsCustomConfig:
+      default-plugins.yaml: |
+        apiVersion: llm-d.ai/v1
+        kind: EndpointPickerConfig
+        plugins:
+        - type: disaggregatedset-rollout-screener
+          parameters:
+            scope:
+              labelSelector: app=sim
+            revisionGating:
+              mode: max-role
+              requiredRoles: [worker]
+              revisionLabelKey: revision
+              roleLabelKey: role
+              localCoordination: true
+              affinity:
+                mode: prefix
+                sources:
+                - header: x-session-id
+        - type: queue-scorer
+        - type: prefix-cache-scorer
+        - type: metrics-data-source
+          parameters: {scheme: "http", path: "/metrics", insecureSkipVerify: true}
+        - type: core-metrics-extractor
+        schedulingProfiles:
+        - name: default
+          plugins:
+          - {pluginRef: queue-scorer, weight: 1}
+          - {pluginRef: prefix-cache-scorer, weight: 3}
+  proxy:
+    resources: {requests: {cpu: 50m, memory: 64Mi}}

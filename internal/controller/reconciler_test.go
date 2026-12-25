@@ -1,0 +1,193 @@
+package controller
+
+import (
+	"context"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	promv1 "github.com/prometheus/client_golang/api/prometheus/v1"
+	"github.com/prometheus/common/model"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/tools/events"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	"llm-d-rollout/api/v1alpha1"
+	"llm-d-rollout/internal/adapter/prom"
+	"llm-d-rollout/internal/rollout"
+)
+
+var key = types.NamespacedName{Namespace: "ns", Name: "sim"}
+
+const eppConfig = `plugins:
+  - type: disaggregatedset-rollout-screener
+    parameters:
+      scope:
+        labelSelector: app=sim
+      revisionGating:
+        mode: max-role
+        requiredRoles: [worker]
+        revisionLabelKey: revision
+`
+
+// routerMetrics reports the new version as the only one with traffic.
+type routerMetrics struct{ now func() time.Time }
+
+func (m routerMetrics) Query(_ context.Context, query string, _ time.Time, _ ...promv1.Option) (model.Value, promv1.Warnings, error) {
+	if strings.Contains(query, "process_start_time_seconds") {
+		loaded := float64(m.now().Add(time.Second).Unix())
+		return model.Vector{{Metric: model.Metric{"pod": "epp"}, Value: model.SampleValue(loaded)}}, nil, nil
+	}
+	if strings.HasPrefix(query, "llm_d_epp_disaggregatedset_revision_gating_share") {
+		return model.Vector{
+			{Metric: model.Metric{"pod": "epp", "revision": "1"}, Value: 0},
+			{Metric: model.Metric{"pod": "epp", "revision": "2"}, Value: 1},
+		}, nil, nil
+	}
+	return model.Vector{}, nil, nil
+}
+
+func deployment(version string, replicas int32) *appsv1.Deployment {
+	labels := map[string]string{"app": "sim", "revision": version, "track": "pending"}
+	return &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "v" + version},
+		Spec: appsv1.DeploymentSpec{
+			Replicas: &replicas,
+			Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "sim", "revision": version}},
+			Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: labels}},
+		},
+	}
+}
+
+func pod(version, track string) *corev1.Pod {
+	return &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "v" + version + "-0", Labels: map[string]string{"app": "sim", "revision": version, "track": track}},
+		Status:     corev1.PodStatus{Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}},
+	}
+}
+
+func scalingUpCanary() *v1alpha1.InferenceCanary {
+	percent := int32(50)
+	replicas := int32(1)
+	return &v1alpha1.InferenceCanary{
+		ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: key.Name},
+		Spec: v1alpha1.InferenceCanarySpec{
+			EPP:             v1alpha1.EPPReference{ConfigMap: v1alpha1.ConfigMapKey{Name: "epp", Key: "config"}},
+			VersionLabel:    "revision",
+			ClassLabel:      v1alpha1.ClassLabel{Key: "track", Stable: "stable", Canary: "canary", Old: "old", Pending: "pending"},
+			Canary:          v1alpha1.CanaryReference{DeploymentRef: v1alpha1.DeploymentReference{Name: "v2"}},
+			StableReplicas:  1,
+			Steps:           []v1alpha1.Step{{SetWeight: &percent, CanaryReplicas: &replicas}},
+			Analysis:        v1alpha1.Analysis{Window: metav1.Duration{Duration: time.Minute}},
+			ProgressTimeout: metav1.Duration{Duration: time.Hour},
+		},
+		Status: v1alpha1.InferenceCanaryStatus{
+			Phase:          string(rollout.PhaseScalingUp),
+			Stable:         &v1alpha1.RevisionStatus{Deployment: "v1", Version: "1"},
+			Canary:         &v1alpha1.RevisionStatus{Deployment: "v2", Version: "2"},
+			AppliedPercent: 50,
+			StepStartedAt:  &metav1.Time{Time: time.Now()},
+		},
+	}
+}
+
+// Every reconcile uses a new Reconciler, as if the controller restarted
+// between any two ticks of the promotion.
+func TestPromotionSurvivesRestarts(t *testing.T) {
+	ctx := context.Background()
+	kube := newClient(t, scalingUpCanary(), deployment("1", 1), deployment("2", 1), pod("1", "stable"), pod("2", "canary"),
+		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "epp"}, Data: map[string]string{"config": eppConfig}})
+	for range 6 {
+		reconciler := newReconciler(kube)
+		if _, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: key}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	canary := get(t, kube, key.Name, &v1alpha1.InferenceCanary{})
+	if canary.Status.Phase != string(rollout.PhaseStable) || canary.Status.Stable.Version != "2" {
+		t.Errorf("status = %+v, want version 2 stable", canary.Status)
+	}
+	if replicas := *get(t, kube, "v1", &appsv1.Deployment{}).Spec.Replicas; replicas != 0 {
+		t.Errorf("old replicas = %d, want 0", replicas)
+	}
+	if track := get(t, kube, "v2-0", &corev1.Pod{}).Labels["track"]; track != "stable" {
+		t.Errorf("new pod track = %s, want stable", track)
+	}
+	if track := get(t, kube, "v1-0", &corev1.Pod{}).Labels["track"]; track != "old" {
+		t.Errorf("old pod track = %s, want old", track)
+	}
+}
+
+func TestMismatchedVersionLabelDegrades(t *testing.T) {
+	canary := scalingUpCanary()
+	canary.Spec.VersionLabel = "other"
+	kube := newClient(t, canary, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "epp"}, Data: map[string]string{"config": eppConfig}})
+	if _, err := newReconciler(kube).Reconcile(context.Background(), ctrl.Request{NamespacedName: key}); err == nil {
+		t.Error("Reconcile() succeeded")
+	}
+	status := get(t, kube, key.Name, &v1alpha1.InferenceCanary{}).Status
+	if !meta.IsStatusConditionTrue(status.Conditions, conditionDegraded) || status.Phase != string(rollout.PhaseScalingUp) {
+		t.Errorf("status = %+v, want Degraded with an unchanged phase", status)
+	}
+}
+
+func TestStatusRoundTripKeepsState(t *testing.T) {
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	share := 0.125
+	want := rollout.State{
+		Phase: rollout.PhaseProgressing, Stable: &rollout.Revision{Deployment: "a", Version: "1"},
+		Canary: &rollout.Revision{Deployment: "b", Version: "2"}, Previous: &rollout.Revision{Deployment: "c", Version: "3"},
+		Rejected: &rollout.Revision{Deployment: "d", Version: "4"}, History: []rollout.Revision{{Deployment: "e", Version: "5"}},
+		Step: 1, StepsHash: "h", StepStartedAt: at, AppliedPercent: 10, AckedAt: at, WarmedAt: at, SwitchedAt: at, PausedAt: at,
+		LastSampleAt: at, Samples: 3, Failures: 2, Inconclusive: 1, ObservedShare: &share, Reason: "r",
+	}
+	value := reflect.ValueOf(want)
+	for i := range value.NumField() {
+		if value.Field(i).IsZero() {
+			t.Fatalf("set %s in this test", value.Type().Field(i).Name)
+		}
+	}
+	var status v1alpha1.InferenceCanaryStatus
+	applyState(want, &status)
+	if got := toState(status); !reflect.DeepEqual(got, want) {
+		t.Errorf("round trip:\n got %+v\nwant %+v", got, want)
+	}
+}
+
+func newClient(t *testing.T, objects ...client.Object) client.Client {
+	t.Helper()
+	scheme := runtime.NewScheme()
+	if err := clientgoscheme.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := v1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	return fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).
+		WithStatusSubresource(&v1alpha1.InferenceCanary{}).Build()
+}
+
+func newReconciler(kube client.Client) *Reconciler {
+	return &Reconciler{
+		Client: kube, Uncached: kube, Recorder: events.NewFakeRecorder(100), Now: time.Now,
+		Prometheus: prom.Client{API: routerMetrics{time.Now}, Now: time.Now},
+	}
+}
+
+func get[T client.Object](t *testing.T, kube client.Client, name string, object T) T {
+	t.Helper()
+	if err := kube.Get(context.Background(), types.NamespacedName{Namespace: "ns", Name: name}, object); err != nil {
+		t.Fatal(err)
+	}
+	return object
+}

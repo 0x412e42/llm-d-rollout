@@ -1,0 +1,508 @@
+package rollout
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"testing"
+	"time"
+)
+
+const (
+	reloadDelay = 40 * time.Second
+	warmUpTime  = 4 * time.Minute
+)
+
+var start = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+
+// pool simulates the router, the model servers, and Prometheus.
+type pool struct {
+	t           *testing.T
+	now         time.Time
+	deployments map[string]*Deployment
+	nextPod     int
+
+	written   int
+	writtenAt time.Time
+	loaded    int
+	routerUp  bool
+
+	canaryITL    float64
+	canaryErrors float64
+	requests     float64
+	neverWarm    bool
+	compared     []int
+	deleted      []string
+	effectErr    error
+}
+
+func newPool(t *testing.T) *pool {
+	p := &pool{t: t, now: start, routerUp: true, canaryITL: 0.01, requests: 100, deployments: map[string]*Deployment{
+		"v1": {Name: "v1", Version: "1", Replicas: 3},
+		"v2": {Name: "v2", Version: "2"},
+	}}
+	p.settle()
+	return p
+}
+
+func (p *pool) settle() {
+	if p.routerUp && p.now.Sub(p.writtenAt) >= reloadDelay {
+		p.loaded = p.written
+	}
+	for _, d := range p.deployments {
+		for len(d.Pods) < d.Replicas {
+			p.nextPod++
+			d.Pods = append(d.Pods, Pod{Name: fmt.Sprintf("%s-%d", d.Name, p.nextPod), Class: ClassPending, Ready: true})
+		}
+		d.Pods = d.Pods[:d.Replicas]
+	}
+}
+
+// share mirrors the screener: the canary class gets the loaded percent, old and
+// pending get nothing, and the stable class shares the rest by pod count.
+func (p *pool) share(name string) float64 {
+	canaryPods, stablePods := 0, 0
+	for _, d := range p.deployments {
+		canaryPods += d.ready(ClassCanary)
+		stablePods += d.ready(ClassStable)
+	}
+	canaryShare := 0.0
+	if canaryPods > 0 {
+		canaryShare = float64(p.loaded) / 100
+	}
+	d, share := p.deployments[name], 0.0
+	if d == nil {
+		return 0
+	}
+	if canaryPods > 0 {
+		share += canaryShare * float64(d.ready(ClassCanary)) / float64(canaryPods)
+	}
+	if stablePods > 0 {
+		share += (1 - canaryShare) * float64(d.ready(ClassStable)) / float64(stablePods)
+	}
+	return share
+}
+
+func (p *pool) SetShare(_ context.Context, percent int) error {
+	if p.written != percent {
+		p.written, p.writtenAt = percent, p.now
+	}
+	return p.effectErr
+}
+
+func (p *pool) Reset(ctx context.Context) error { return p.SetShare(ctx, 0) }
+
+func (p *pool) VerifyShare(_ context.Context, version string, percent int) (bool, error) {
+	for name, d := range p.deployments {
+		if d.Version == version {
+			return p.loaded == p.written && p.share(name) == float64(percent)/100, nil
+		}
+	}
+	return percent == 0, nil
+}
+
+func (p *pool) Snapshot(context.Context) (Snapshot, error) {
+	snapshot := Snapshot{Deployments: map[string]Deployment{}}
+	for name, d := range p.deployments {
+		observed := *d
+		observed.Pods = slices.Clone(d.Pods)
+		snapshot.Deployments[name] = observed
+	}
+	return snapshot, nil
+}
+
+func (p *pool) Scale(_ context.Context, name string, replicas int) error {
+	if replicas == 0 && p.share(name) > 0 {
+		p.t.Errorf("%s scaled to zero while it still has share %.2f", name, p.share(name))
+	}
+	if d := p.deployments[name]; d != nil {
+		d.Replicas = replicas
+	}
+	return p.effectErr
+}
+
+func (p *pool) Label(_ context.Context, pod string, class Class) error {
+	for _, d := range p.deployments {
+		for i := range d.Pods {
+			if d.Pods[i].Name == pod {
+				d.Pods[i].Class = class
+			}
+		}
+	}
+	return p.effectErr
+}
+
+func (p *pool) Delete(_ context.Context, name string) error {
+	delete(p.deployments, name)
+	p.deleted = append(p.deleted, name)
+	return p.effectErr
+}
+
+func (p *pool) Compare(context.Context, Subject, Subject, time.Duration) (Comparison, error) {
+	if p.loaded != p.written {
+		p.t.Error("analysis ran before the router loaded the share")
+	}
+	p.compared = append(p.compared, p.loaded)
+	stableITL, stableTTFT, canaryTTFT := 0.01, 0.1, 0.9
+	if p.now.Sub(p.writtenAt) > warmUpTime {
+		canaryTTFT = 0.1
+	}
+	return Comparison{
+		Stable:        Stats{Requests: p.requests, ITL: &stableITL, TTFT: &stableTTFT},
+		Canary:        Stats{Requests: p.requests, ErrorRate: p.canaryErrors, ITL: &p.canaryITL, TTFT: &canaryTTFT},
+		ObservedShare: float64(p.loaded) / 100,
+	}, nil
+}
+
+func (p *pool) Warm(_ context.Context, _ Subject, window time.Duration, windows int) ([]CacheSample, error) {
+	samples := make([]CacheSample, windows)
+	for i := range samples {
+		age := p.now.Add(-time.Duration(windows-1-i) * window).Sub(p.writtenAt)
+		rate := 0.8 * min(1, max(0, float64(age)/float64(warmUpTime)))
+		if p.neverWarm {
+			rate = float64(i%2) * 0.5
+		}
+		samples[i] = CacheSample{Requests: p.requests, HitRate: rate}
+	}
+	return samples, nil
+}
+
+func testSpec() Spec {
+	return Spec{
+		CanaryDeployment: "v2",
+		StableReplicas:   3,
+		Steps: []Step{
+			{SetWeight: &SetWeight{Percent: 10, CanaryReplicas: 1}},
+			{Analyze: &Analyze{Check: CheckHealth, Interval: 30 * time.Second, Count: 3, FailureLimit: 1}},
+			{WarmUp: &WarmUp{Interval: 15 * time.Second, Timeout: 15 * time.Minute}},
+			{Analyze: &Analyze{Check: CheckLatency, Interval: 30 * time.Second, Count: 3}},
+			{SetWeight: &SetWeight{Percent: 50, CanaryReplicas: 2}},
+			{WarmUp: &WarmUp{Interval: 15 * time.Second, Timeout: 15 * time.Minute}},
+			{Analyze: &Analyze{Check: CheckLatency, Interval: 30 * time.Second, Count: 3}},
+		},
+		ScaleDownDelay:  5 * time.Minute,
+		ProgressTimeout: 10 * time.Minute,
+		Window:          time.Minute,
+		Limits: Limits{
+			ITLIncreasePercent: 20, TTFTIncreasePercent: 20, ErrorRateIncreasePercent: 5,
+			OverflowPercent: 5, ShareGapPercent: 10, WarmUpTolerancePercent: 5, MinRequests: 20,
+		},
+	}
+}
+
+type run struct {
+	pool   *pool
+	spec   Spec
+	state  State
+	events []string
+}
+
+func (r *run) tick() Outcome {
+	r.pool.t.Helper()
+	r.pool.settle()
+	machine := Machine{Router: r.pool, Metrics: r.pool, Workload: r.pool, Now: func() time.Time { return r.pool.now }}
+	outcome, err := machine.Tick(context.Background(), r.spec, r.state)
+	if err != nil {
+		r.pool.t.Fatalf("tick in phase %q: %v", r.state.Phase, err)
+	}
+	return outcome
+}
+
+// until advances simulated time until done holds or a simulated day passes.
+func (r *run) until(done func(State) bool) {
+	r.pool.t.Helper()
+	for r.pool.now.Before(start.Add(24 * time.Hour)) {
+		outcome := r.tick()
+		r.state = outcome.State
+		for _, event := range outcome.Events {
+			r.events = append(r.events, event.Reason)
+		}
+		if done(r.state) {
+			return
+		}
+		r.pool.now = r.pool.now.Add(outcome.RequeueAfter)
+	}
+	r.pool.t.Fatalf("no progress, state %+v, events %v", r.state, r.events)
+}
+
+func inPhase(phase Phase) func(State) bool {
+	return func(s State) bool { return s.Phase == phase }
+}
+
+func promoted(s State) bool {
+	return s.Phase == PhaseStable && s.Stable.Version == "2"
+}
+
+func TestHealthyColdCanaryIsPromoted(t *testing.T) {
+	r := &run{pool: newPool(t), spec: testSpec()}
+	r.until(promoted)
+	if slices.Contains(r.events, "AnalysisSampleFailed") {
+		t.Errorf("a cold cache failed analysis: %v", r.events)
+	}
+	if !slices.Contains(r.pool.compared, 10) || !slices.Contains(r.pool.compared, 50) {
+		t.Errorf("analysis covered shares %v, want 10 and 50", r.pool.compared)
+	}
+	r.tick()
+	if got := r.pool.deployments["v1"].Replicas; got != 0 {
+		t.Errorf("old replicas = %d, want 0", got)
+	}
+	if got := r.pool.share("v2"); got != 1 {
+		t.Errorf("new version share = %v, want 1", got)
+	}
+}
+
+func TestDegradedCanaryIsRolledBack(t *testing.T) {
+	tests := map[string]func(*pool){
+		"slow_tokens": func(p *pool) { p.canaryITL = 0.05 },
+		"errors":      func(p *pool) { p.canaryErrors = 0.5 },
+	}
+	for name, degrade := range tests {
+		t.Run(name, func(t *testing.T) {
+			r := &run{pool: newPool(t), spec: testSpec()}
+			r.until(func(s State) bool { return s.AppliedPercent == 50 && s.Step == 5 })
+			degrade(r.pool)
+			r.until(inPhase(PhaseRolledBack))
+			r.pool.settle()
+			if got := r.pool.deployments["v2"].Replicas; got != 0 {
+				t.Errorf("canary replicas = %d, want 0", got)
+			}
+			if got := r.pool.share("v1"); got != 1 {
+				t.Errorf("stable share = %v, want 1", got)
+			}
+			if outcome := r.tick(); outcome.State.Phase != PhaseRolledBack {
+				t.Errorf("rejected version restarted in phase %s", outcome.State.Phase)
+			}
+		})
+	}
+}
+
+// Each decision is made twice from the same state, as after a crash between
+// the effects of a tick and its status update.
+func TestRepeatedTicksReachTheSameResult(t *testing.T) {
+	r := &run{pool: newPool(t), spec: testSpec()}
+	r.until(func(s State) bool {
+		again := r.tick()
+		return promoted(again.State)
+	})
+}
+
+func TestFailedEffectKeepsState(t *testing.T) {
+	r := &run{pool: newPool(t), spec: testSpec()}
+	r.until(inPhase(PhaseSwitching))
+	r.pool.effectErr = errors.New("api server is down")
+	machine := Machine{Router: r.pool, Metrics: r.pool, Workload: r.pool, Now: func() time.Time { return r.pool.now }}
+	outcome, err := machine.Tick(context.Background(), r.spec, r.state)
+	if err == nil || outcome.State.Phase != PhaseSwitching {
+		t.Fatalf("phase = %s, err = %v; want the same phase and an error", outcome.State.Phase, err)
+	}
+	r.pool.effectErr = nil
+	r.until(promoted)
+}
+
+func TestCanaryIsFullSizeBeforeTheSwitch(t *testing.T) {
+	r := &run{pool: newPool(t), spec: testSpec()}
+	r.until(inPhase(PhaseSwitching))
+	if got := r.pool.deployments["v2"].ready(ClassCanary); got != r.spec.StableReplicas {
+		t.Errorf("ready canary pods at the switch = %d, want %d", got, r.spec.StableReplicas)
+	}
+}
+
+func TestPendingPodsGetNoTraffic(t *testing.T) {
+	r := &run{pool: newPool(t), spec: testSpec()}
+	r.pool.deployments["v2"].Replicas = 2
+	r.until(inPhase(PhasePreparing))
+	outcome := r.tick()
+	if outcome.UnlabeledPods != 2 {
+		t.Errorf("unlabeled pods = %d, want 2", outcome.UnlabeledPods)
+	}
+	if got := r.pool.share("v2"); got != 0 {
+		t.Errorf("canary share before the router is ready = %v, want 0", got)
+	}
+}
+
+func TestRollbackTriggers(t *testing.T) {
+	tests := []struct {
+		name   string
+		phase  Phase
+		change func(*run)
+		reason string
+	}{
+		{"abort", PhaseProgressing, func(r *run) { r.spec.Abort = true }, "Aborted"},
+		{"abort_with_broken_spec", PhaseProgressing, func(r *run) { r.spec.Abort, r.spec.StableReplicas = true, 0 }, "Aborted"},
+		{"abort_while_scaling_up", PhaseScalingUp, func(r *run) { r.spec.Abort = true }, "Aborted"},
+		{"new_canary", PhaseProgressing, func(r *run) { r.spec.CanaryDeployment = "v3" }, "Superseded"},
+		{"canary_template_changed", PhaseProgressing, func(r *run) { r.pool.deployments["v2"].Version = "2b" }, "Superseded"},
+		{"canary_deleted", PhaseProgressing, func(r *run) { delete(r.pool.deployments, "v2") }, "CanaryMissing"},
+		{"cache_never_settles", PhaseProgressing, func(r *run) { r.pool.neverWarm = true }, "WarmUpTimeout"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			r := &run{pool: newPool(t), spec: testSpec()}
+			r.until(inPhase(test.phase))
+			test.change(r)
+			r.until(inPhase(PhaseRolledBack))
+			if !slices.Contains(r.events, test.reason) {
+				t.Errorf("events %v do not contain %s", r.events, test.reason)
+			}
+		})
+	}
+}
+
+func TestAbortAfterTheSwitchDoesNotUndoIt(t *testing.T) {
+	r := &run{pool: newPool(t), spec: testSpec()}
+	r.until(inPhase(PhaseDraining))
+	r.spec.Abort = true
+	r.until(promoted)
+}
+
+func TestRollbackKeepsTheCanaryUntilTheRouterAcknowledges(t *testing.T) {
+	r := &run{pool: newPool(t), spec: testSpec()}
+	r.until(func(s State) bool { return s.Step == 1 })
+	r.pool.routerUp = false
+	r.spec.Abort = true
+	r.until(inPhase(PhaseRollingBack))
+	r.pool.now = r.pool.now.Add(time.Hour)
+	if outcome := r.tick(); outcome.State.Phase != PhaseRollingBack || r.pool.deployments["v2"].Replicas == 0 {
+		t.Fatalf("phase %s, canary replicas %d: finished without an acknowledgement", outcome.State.Phase, r.pool.deployments["v2"].Replicas)
+	}
+	r.pool.routerUp = true
+	r.until(inPhase(PhaseRolledBack))
+}
+
+func TestUnacknowledgedShareRollsBack(t *testing.T) {
+	r := &run{pool: newPool(t), spec: testSpec()}
+	r.until(func(s State) bool { return s.AppliedPercent == 10 })
+	r.pool.routerUp = false
+	r.until(inPhase(PhaseRollingBack))
+	if len(r.pool.compared) > 0 {
+		t.Error("analysis ran without an acknowledged share")
+	}
+}
+
+func TestInsufficientTrafficHoldsTheShare(t *testing.T) {
+	r := &run{pool: newPool(t), spec: testSpec()}
+	r.until(func(s State) bool { return s.Step == 1 })
+	r.pool.requests = 1
+	r.until(func(s State) bool { return s.Inconclusive == 10 })
+	if r.state.AppliedPercent != 10 || r.state.Samples != 0 {
+		t.Errorf("percent %d with %d samples, want 10 with 0", r.state.AppliedPercent, r.state.Samples)
+	}
+	r.pool.requests = 100
+	r.until(promoted)
+}
+
+func TestPauseHoldsTheStepAndItsTimeout(t *testing.T) {
+	r := &run{pool: newPool(t), spec: testSpec()}
+	r.until(func(s State) bool { return s.Step == 2 })
+	r.spec.Paused = true
+	resumeAt := r.pool.now.Add(2 * time.Hour)
+	r.until(func(State) bool { return r.pool.now.After(resumeAt) })
+	if r.state.Step != 2 {
+		t.Fatalf("step = %d while paused, want 2", r.state.Step)
+	}
+	r.spec.Paused = false
+	r.until(promoted)
+}
+
+func TestChangedStepsRestart(t *testing.T) {
+	r := &run{pool: newPool(t), spec: testSpec()}
+	r.until(func(s State) bool { return s.Step == 4 })
+	r.spec.Steps[0].SetWeight.Percent = 5
+	r.until(func(s State) bool { return s.AppliedPercent == 5 })
+	r.until(promoted)
+}
+
+func TestHistoryIsPrunedOnlyWhenConfigured(t *testing.T) {
+	for _, keep := range []int{-1, 0} {
+		t.Run(fmt.Sprintf("keep_%d", keep), func(t *testing.T) {
+			r := &run{pool: newPool(t), spec: testSpec()}
+			if keep >= 0 {
+				r.spec.KeepHistory = &keep
+			}
+			r.until(promoted)
+			r.tick()
+			if deleted := slices.Contains(r.pool.deleted, "v1"); deleted != (keep == 0) {
+				t.Errorf("deleted = %v with keep %d", r.pool.deleted, keep)
+			}
+		})
+	}
+}
+
+func TestReturnToARetiredVersion(t *testing.T) {
+	r := &run{pool: newPool(t), spec: testSpec()}
+	r.until(promoted)
+	r.spec.CanaryDeployment = "v1"
+	r.until(func(s State) bool { return s.Phase == PhaseStable && s.Stable.Version == "1" })
+	if len(r.state.History) != 1 || r.state.History[0].Version != "2" {
+		t.Errorf("history = %v, want only version 2", r.state.History)
+	}
+}
+
+func TestAmbiguousStableIsNotAdopted(t *testing.T) {
+	r := &run{pool: newPool(t), spec: testSpec()}
+	r.pool.deployments["other"] = &Deployment{Name: "other", Version: "0", Replicas: 1}
+	if outcome := r.tick(); !outcome.Blocked || outcome.State.Stable != nil {
+		t.Fatalf("adopted %v with two candidates", outcome.State.Stable)
+	}
+	r.pool.deployments["v1"].Pods[0].Class = ClassStable
+	if outcome := r.tick(); outcome.State.Stable == nil || outcome.State.Stable.Deployment != "v1" {
+		t.Errorf("stable = %v, want v1", outcome.State.Stable)
+	}
+}
+
+func TestSpecValidation(t *testing.T) {
+	weight := func(percent int) Step { return Step{SetWeight: &SetWeight{Percent: percent, CanaryReplicas: 1}} }
+	analyze := func(check Check) Step { return Step{Analyze: &Analyze{Check: check, Count: 3}} }
+	warm := Step{WarmUp: &WarmUp{Timeout: 10 * time.Minute}}
+	tests := []struct {
+		name  string
+		steps []Step
+		valid bool
+	}{
+		{"latency_after_warm_up", []Step{weight(10), warm, analyze(CheckLatency)}, true},
+		{"health_on_a_cold_canary", []Step{weight(10), analyze(CheckHealth)}, true},
+		{"latency_on_a_cold_canary", []Step{weight(10), analyze(CheckLatency)}, false},
+		{"latency_after_a_new_weight", []Step{weight(10), warm, weight(20), analyze(CheckLatency)}, false},
+		{"analysis_without_stable_traffic", []Step{weight(100), analyze(CheckHealth)}, false},
+		{"analysis_without_canary_traffic", []Step{analyze(CheckHealth)}, false},
+		{"timeout_shorter_than_a_plateau", []Step{weight(10), {WarmUp: &WarmUp{Timeout: time.Minute}}}, false},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			spec := testSpec()
+			spec.Steps = test.steps
+			if err := spec.Validate(); (err == nil) != test.valid {
+				t.Errorf("Validate() = %v, want valid %v", err, test.valid)
+			}
+		})
+	}
+}
+
+func TestEvaluateSeparateSignals(t *testing.T) {
+	latency := 0.01
+	healthy := Stats{Requests: 100, ITL: &latency, TTFT: &latency}
+	failing := func(requests, rate float64) Stats {
+		return Stats{Requests: requests, ErrorRate: rate, ITL: &latency, TTFT: &latency}
+	}
+	tests := []struct {
+		name       string
+		comparison Comparison
+		want       verdict
+	}{
+		{"healthy", Comparison{Stable: healthy, Canary: healthy, ObservedShare: 0.1}, verdictPass},
+		{"error_rate_within_noise", Comparison{Stable: failing(700, 0), Canary: failing(150, 0.12), ObservedShare: 0.1}, verdictPass},
+		{"same_error_rate_with_more_requests", Comparison{Stable: failing(7000, 0), Canary: failing(5000, 0.12), ObservedShare: 0.1}, verdictFail},
+		{"many_errors", Comparison{Stable: failing(700, 0), Canary: failing(150, 0.4), ObservedShare: 0.1}, verdictFail},
+		{"overflow", Comparison{Stable: healthy, Canary: healthy, ObservedShare: 0.1, OverflowRate: 0.2}, verdictFail},
+		{"share_gap", Comparison{Stable: healthy, Canary: healthy, ObservedShare: 0.3}, verdictFail},
+		{"no_tokens", Comparison{Stable: healthy, Canary: Stats{Requests: 100}, ObservedShare: 0.1}, verdictInconclusive},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got, detail := evaluate(CheckHealth, testSpec().Limits, 10, test.comparison); got != test.want {
+				t.Errorf("verdict = %d (%s), want %d", got, detail, test.want)
+			}
+		})
+	}
+}

@@ -1,0 +1,9 @@
+bin/
+
+# Created by `make generate`
+zz_generated.*
+
+# IDE files
+.idea
+.vscode
+.zed

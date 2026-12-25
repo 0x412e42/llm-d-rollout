@@ -1,0 +1,499 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.21.0
+  name: inferencecanaries.rollout.llm-d.ai
+spec:
+  group: rollout.llm-d.ai
+  names:
+    kind: InferenceCanary
+    listKind: InferenceCanaryList
+    plural: inferencecanaries
+    shortNames:
+    - icanary
+    singular: inferencecanary
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .status.currentStep
+      name: Step
+      type: integer
+    - jsonPath: .status.appliedPercent
+      name: Percent
+      type: integer
+    - jsonPath: .status.stable.version
+      name: Stable
+      type: string
+    - jsonPath: .status.canary.version
+      name: Canary
+      type: string
+    - jsonPath: .status.message
+      name: Message
+      type: string
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          InferenceCanary rolls out model-server versions in an InferencePool by
+          driving the traffic split of the Endpoint Picker's rollout screener.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            properties:
+              abort:
+                description: |-
+                  Abort rolls back until traffic has switched to the new version; after
+                  that it only keeps the next rollout from starting.
+                type: boolean
+              analysis:
+                default: {}
+                description: Analysis limits are relative to the stable version.
+                properties:
+                  maxErrorRateIncreasePercent:
+                    default: 5
+                    description: MaxErrorRateIncreasePercent is in percentage points.
+                    format: int32
+                    minimum: 0
+                    type: integer
+                  maxITLIncreasePercent:
+                    default: 20
+                    format: int32
+                    minimum: 0
+                    type: integer
+                  maxOverflowPercent:
+                    default: 5
+                    description: MaxOverflowPercent bounds canary requests sent away
+                      because it was full.
+                    format: int32
+                    minimum: 0
+                    type: integer
+                  maxShareGapPercent:
+                    default: 10
+                    description: |-
+                      MaxShareGapPercent bounds the distance, in percentage points, between
+                      the set and the observed canary share.
+                    format: int32
+                    minimum: 0
+                    type: integer
+                  maxTTFTIncreasePercent:
+                    default: 20
+                    format: int32
+                    minimum: 0
+                    type: integer
+                  minRequests:
+                    default: 20
+                    description: MinRequests is needed per version and window for
+                      a sample to count.
+                    format: int32
+                    minimum: 1
+                    type: integer
+                  warmUpTolerancePercent:
+                    default: 5
+                    description: |-
+                      WarmUpTolerancePercent is how far, in percentage points, the hit rate
+                      may move over three windows and still count as a plateau.
+                    format: int32
+                    minimum: 0
+                    type: integer
+                  window:
+                    default: 1m
+                    description: Window is the range of each metric sample.
+                    type: string
+                type: object
+              canary:
+                properties:
+                  deploymentRef:
+                    properties:
+                      name:
+                        minLength: 1
+                        type: string
+                    required:
+                    - name
+                    type: object
+                required:
+                - deploymentRef
+                type: object
+              classLabel:
+                default:
+                  canary: canary
+                  key: track
+                  old: old
+                  pending: pending
+                  stable: stable
+                description: ClassLabel names the pod label, and its values, that
+                  split traffic.
+                properties:
+                  canary:
+                    default: canary
+                    maxLength: 63
+                    minLength: 1
+                    type: string
+                  key:
+                    default: track
+                    maxLength: 317
+                    type: string
+                  old:
+                    default: old
+                    maxLength: 63
+                    minLength: 1
+                    type: string
+                  pending:
+                    default: pending
+                    description: Pending is the value pod templates carry.
+                    maxLength: 63
+                    minLength: 1
+                    type: string
+                  stable:
+                    default: stable
+                    maxLength: 63
+                    minLength: 1
+                    type: string
+                type: object
+                x-kubernetes-validations:
+                - message: class values must be distinct
+                  rule: '[self.stable, self.canary, self.old, self.pending].all(a,
+                    [self.stable, self.canary, self.old, self.pending].exists_one(b,
+                    a == b))'
+              epp:
+                properties:
+                  configMap:
+                    properties:
+                      key:
+                        default: default-plugins.yaml
+                        type: string
+                      name:
+                        minLength: 1
+                        type: string
+                    required:
+                    - name
+                    type: object
+                  screenerName:
+                    description: ScreenerName is required only when the config has
+                      several rollout screeners.
+                    type: string
+                required:
+                - configMap
+                type: object
+              paused:
+                description: Paused holds the rollout at its current share.
+                type: boolean
+              progressTimeout:
+                default: 30m
+                description: |-
+                  ProgressTimeout bounds waiting for canary pods and for the router to
+                  apply a share. Exceeding it rolls back.
+                type: string
+              promotion:
+                default: {}
+                properties:
+                  keepHistory:
+                    description: |-
+                      KeepHistory is how many replaced Deployments to keep at zero replicas;
+                      older ones are deleted. Unset never deletes.
+                    format: int32
+                    minimum: 0
+                    type: integer
+                  scaleDownDelay:
+                    default: 5m
+                    description: ScaleDownDelay keeps the replaced version running
+                      without traffic.
+                    type: string
+                type: object
+              stableReplicas:
+                description: StableReplicas is the size of a promoted version.
+                format: int32
+                minimum: 1
+                type: integer
+              steps:
+                items:
+                  description: Step is one action. Steps run in order.
+                  properties:
+                    analyze:
+                      properties:
+                        check:
+                          default: Health
+                          description: |-
+                            Check Health compares ITL, errors, overflow, and the share gap. Check
+                            Latency adds TTFT and needs a waitFor after the last setWeight.
+                          enum:
+                          - Health
+                          - Latency
+                          type: string
+                        count:
+                          default: 5
+                          description: Count is the number of samples. Samples with
+                            too little traffic do not count.
+                          format: int32
+                          minimum: 1
+                          type: integer
+                        failureLimit:
+                          default: 1
+                          description: FailureLimit is how many samples may fail.
+                          format: int32
+                          minimum: 0
+                          type: integer
+                        interval:
+                          default: 30s
+                          type: string
+                      type: object
+                    canaryReplicas:
+                      format: int32
+                      minimum: 0
+                      type: integer
+                    setWeight:
+                      description: SetWeight is the canary's percent of traffic.
+                      format: int32
+                      maximum: 100
+                      minimum: 0
+                      type: integer
+                    waitFor:
+                      properties:
+                        check:
+                          default: Warm
+                          description: Check Warm waits until the canary's cache hit
+                            rate plateaus.
+                          enum:
+                          - Warm
+                          type: string
+                        interval:
+                          default: 15s
+                          type: string
+                        timeout:
+                          description: Timeout rolls back when the check has not become
+                            true.
+                          type: string
+                      required:
+                      - timeout
+                      type: object
+                  type: object
+                  x-kubernetes-validations:
+                  - message: exactly one of setWeight, waitFor, analyze is required
+                    rule: '[has(self.setWeight), has(self.waitFor), has(self.analyze)].exists_one(s,
+                      s)'
+                  - message: setWeight and canaryReplicas go together
+                    rule: has(self.setWeight) == has(self.canaryReplicas)
+                maxItems: 50
+                minItems: 1
+                type: array
+              versionLabel:
+                description: VersionLabel must equal the screener's revisionGating.revisionLabelKey.
+                minLength: 1
+                type: string
+            required:
+            - canary
+            - epp
+            - stableReplicas
+            - steps
+            - versionLabel
+            type: object
+          status:
+            description: |-
+              InferenceCanaryStatus is written only by the controller and is sufficient to
+              resume a rollout after a restart.
+            properties:
+              appliedPercent:
+                format: int32
+                type: integer
+              canary:
+                properties:
+                  deployment:
+                    type: string
+                  version:
+                    type: string
+                required:
+                - deployment
+                - version
+                type: object
+              conditions:
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              currentStep:
+                format: int32
+                type: integer
+              history:
+                items:
+                  properties:
+                    deployment:
+                      type: string
+                    version:
+                      type: string
+                  required:
+                  - deployment
+                  - version
+                  type: object
+                type: array
+              message:
+                type: string
+              observedGeneration:
+                format: int64
+                type: integer
+              observedShare:
+                description: ObservedShare is the canary's fraction of requests in
+                  the last sample.
+                type: string
+              pausedAt:
+                format: date-time
+                type: string
+              phase:
+                type: string
+              previous:
+                properties:
+                  deployment:
+                    type: string
+                  version:
+                    type: string
+                required:
+                - deployment
+                - version
+                type: object
+              reason:
+                description: Reason explains the last rollback.
+                type: string
+              rejected:
+                description: |-
+                  Rejected is the last rolled-back version. It is not retried until its
+                  version label or the deploymentRef changes.
+                properties:
+                  deployment:
+                    type: string
+                  version:
+                    type: string
+                required:
+                - deployment
+                - version
+                type: object
+              samples:
+                description: SampleStatus covers the current step.
+                properties:
+                  completed:
+                    format: int32
+                    type: integer
+                  failed:
+                    format: int32
+                    type: integer
+                  inconclusive:
+                    format: int32
+                    type: integer
+                  lastAt:
+                    format: date-time
+                    type: string
+                type: object
+              shareAcknowledgedAt:
+                format: date-time
+                type: string
+              stable:
+                properties:
+                  deployment:
+                    type: string
+                  version:
+                    type: string
+                required:
+                - deployment
+                - version
+                type: object
+              stepStartedAt:
+                format: date-time
+                type: string
+              stepsHash:
+                type: string
+              switchedAt:
+                format: date-time
+                type: string
+              unlabeledPods:
+                description: |-
+                  UnlabeledPods counts pods in the screener scope that get no traffic
+                  because they belong to no active version yet.
+                format: int32
+                type: integer
+              warmedAt:
+                format: date-time
+                type: string
+            required:
+            - appliedPercent
+            - currentStep
+            - unlabeledPods
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

@@ -1,0 +1,93 @@
+package rollout
+
+import "time"
+
+type Phase string
+
+const (
+	PhaseInitializing Phase = ""
+	PhaseStable       Phase = "Stable"
+	// PhasePreparing waits until the router pins canary, old, and pending pods
+	// to zero, before any canary pod is labeled.
+	PhasePreparing   Phase = "Preparing"
+	PhaseProgressing Phase = "Progressing"
+	// PhaseScalingUp brings the canary to full size at its last share.
+	PhaseScalingUp Phase = "ScalingUp"
+	// PhaseSwitching relabels the canary stable and the previous stable old.
+	PhaseSwitching Phase = "Switching"
+	// PhaseDraining keeps the previous stable running for the scale-down delay.
+	PhaseDraining    Phase = "Draining"
+	PhaseRollingBack Phase = "RollingBack"
+	PhaseRolledBack  Phase = "RolledBack"
+)
+
+var Phases = []Phase{
+	PhaseStable, PhasePreparing, PhaseProgressing, PhaseScalingUp,
+	PhaseSwitching, PhaseDraining, PhaseRollingBack, PhaseRolledBack,
+}
+
+// abortable reports whether the previous version still serves as stable.
+func (p Phase) abortable() bool {
+	return p == PhasePreparing || p == PhaseProgressing || p == PhaseScalingUp
+}
+
+// needsValidSpec is false for the phases that must finish even if the spec is
+// broken by a later edit.
+func (p Phase) needsValidSpec() bool {
+	return p != PhaseRollingBack && p != PhaseSwitching && p != PhaseDraining
+}
+
+// pausable excludes the phases that would leave traffic half-moved.
+func (p Phase) pausable() bool {
+	return p.abortable() || p == PhaseDraining
+}
+
+type Revision struct {
+	Deployment string
+	Version    string
+}
+
+// State is everything the rollout remembers between ticks. A decision is only
+// recorded here; the tick after it is persisted carries it out.
+type State struct {
+	Phase    Phase
+	Stable   *Revision
+	Canary   *Revision
+	Previous *Revision
+	// Rejected is the last rolled-back canary, which is not retried.
+	Rejected *Revision
+	// History lists retired revisions, newest first.
+	History []Revision
+
+	Step           int
+	StepsHash      string
+	StepStartedAt  time.Time
+	AppliedPercent int
+	AckedAt        time.Time
+	WarmedAt       time.Time
+	SwitchedAt     time.Time
+	PausedAt       time.Time
+
+	LastSampleAt  time.Time
+	Samples       int
+	Failures      int
+	Inconclusive  int
+	ObservedShare *float64
+
+	Reason string
+}
+
+type Event struct {
+	Warning bool
+	Reason  string
+	Message string
+}
+
+type Outcome struct {
+	State         State
+	Events        []Event
+	Message       string
+	Blocked       bool
+	UnlabeledPods int
+	RequeueAfter  time.Duration
+}

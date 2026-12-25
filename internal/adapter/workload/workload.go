@@ -1,0 +1,145 @@
+// Package workload observes and changes Deployments and their pods.
+package workload
+
+import (
+	"context"
+	"fmt"
+
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"llm-d-rollout/internal/rollout"
+)
+
+type Deployments struct {
+	Client    client.Client
+	Namespace string
+	// Scope is the screener's pod selector.
+	Scope        labels.Selector
+	VersionLabel string
+	ClassLabel   string
+	ClassValues  map[rollout.Class]string
+}
+
+func (d Deployments) Snapshot(ctx context.Context) (rollout.Snapshot, error) {
+	var deployments appsv1.DeploymentList
+	if err := d.Client.List(ctx, &deployments, client.InNamespace(d.Namespace)); err != nil {
+		return rollout.Snapshot{}, fmt.Errorf("list Deployments: %w", err)
+	}
+	var pods corev1.PodList
+	if err := d.Client.List(ctx, &pods, client.InNamespace(d.Namespace), client.MatchingLabelsSelector{Selector: d.Scope}); err != nil {
+		return rollout.Snapshot{}, fmt.Errorf("list pods: %w", err)
+	}
+
+	snapshot := rollout.Snapshot{Deployments: map[string]rollout.Deployment{}}
+	selectors := map[string]labels.Selector{}
+	for i := range deployments.Items {
+		deployment := &deployments.Items[i]
+		if !d.Scope.Matches(labels.Set(deployment.Spec.Template.Labels)) {
+			continue
+		}
+		selector, err := metav1.LabelSelectorAsSelector(deployment.Spec.Selector)
+		if err != nil {
+			return rollout.Snapshot{}, fmt.Errorf("selector of Deployment %s: %w", deployment.Name, err)
+		}
+		selectors[deployment.Name] = selector
+		snapshot.Deployments[deployment.Name] = rollout.Deployment{
+			Name:     deployment.Name,
+			Version:  deployment.Spec.Template.Labels[d.VersionLabel],
+			Replicas: replicas(deployment),
+			Problem:  d.problem(deployment),
+		}
+	}
+	for i := range pods.Items {
+		d.assign(&snapshot, selectors, &pods.Items[i])
+	}
+	return snapshot, nil
+}
+
+func (d Deployments) assign(snapshot *rollout.Snapshot, selectors map[string]labels.Selector, pod *corev1.Pod) {
+	observed := rollout.Pod{Name: pod.Name, Class: d.classOf(pod), Ready: isReady(pod)}
+	for name, selector := range selectors {
+		deployment := snapshot.Deployments[name]
+		if selector.Matches(labels.Set(pod.Labels)) && pod.Labels[d.VersionLabel] == deployment.Version {
+			deployment.Pods = append(deployment.Pods, observed)
+			snapshot.Deployments[name] = deployment
+			return
+		}
+	}
+	snapshot.Orphans = append(snapshot.Orphans, observed)
+}
+
+func (d Deployments) problem(deployment *appsv1.Deployment) string {
+	template := deployment.Spec.Template.Labels
+	selector := deployment.Spec.Selector.MatchLabels
+	pending := d.ClassValues[rollout.ClassPending]
+	switch {
+	case template[d.VersionLabel] == "":
+		return fmt.Sprintf("the pod template has no %s label", d.VersionLabel)
+	case template[d.ClassLabel] != pending:
+		return fmt.Sprintf("the pod template must carry %s: %s, or new pods get traffic before they are labeled", d.ClassLabel, pending)
+	case selector[d.VersionLabel] == "":
+		return fmt.Sprintf("the selector must include %s, or it also matches pods of other versions", d.VersionLabel)
+	}
+	if _, selected := selector[d.ClassLabel]; selected {
+		return fmt.Sprintf("the selector must not include %s, because relabeled pods would be orphaned", d.ClassLabel)
+	}
+	return ""
+}
+
+func (d Deployments) classOf(pod *corev1.Pod) rollout.Class {
+	for class, value := range d.ClassValues {
+		if pod.Labels[d.ClassLabel] == value {
+			return class
+		}
+	}
+	return rollout.ClassNone
+}
+
+func (d Deployments) Scale(ctx context.Context, name string, count int) error {
+	deployment := &appsv1.Deployment{}
+	if err := d.Client.Get(ctx, client.ObjectKey{Namespace: d.Namespace, Name: name}, deployment); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if replicas(deployment) == count {
+		return nil
+	}
+	original := deployment.DeepCopy()
+	desired := int32(count)
+	deployment.Spec.Replicas = &desired
+	return client.IgnoreNotFound(d.Client.Patch(ctx, deployment, client.MergeFrom(original)))
+}
+
+func (d Deployments) Label(ctx context.Context, name string, class rollout.Class) error {
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: d.Namespace, Name: name}}
+	patched := pod.DeepCopy()
+	patched.Labels = map[string]string{d.ClassLabel: d.ClassValues[class]}
+	return client.IgnoreNotFound(d.Client.Patch(ctx, patched, client.MergeFrom(pod)))
+}
+
+func (d Deployments) Delete(ctx context.Context, name string) error {
+	deployment := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: d.Namespace, Name: name}}
+	return client.IgnoreNotFound(d.Client.Delete(ctx, deployment, client.PropagationPolicy(metav1.DeletePropagationBackground)))
+}
+
+func replicas(deployment *appsv1.Deployment) int {
+	if deployment.Spec.Replicas == nil {
+		return 1
+	}
+	return int(*deployment.Spec.Replicas)
+}
+
+func isReady(pod *corev1.Pod) bool {
+	if !pod.DeletionTimestamp.IsZero() {
+		return false
+	}
+	for _, condition := range pod.Status.Conditions {
+		if condition.Type == corev1.PodReady {
+			return condition.Status == corev1.ConditionTrue
+		}
+	}
+	return false
+}

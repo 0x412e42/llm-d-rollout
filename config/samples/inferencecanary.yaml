@@ -1,0 +1,21 @@
+apiVersion: rollout.llm-d.ai/v1alpha1
+kind: InferenceCanary
+metadata:
+  name: sim
+spec:
+  epp:
+    configMap: {name: router-epp, key: default-plugins.yaml}
+  versionLabel: revision
+  canary:
+    deploymentRef: {name: sim-v2}
+  stableReplicas: 2
+  steps:
+    - {setWeight: 10, canaryReplicas: 1}
+    - analyze: {check: Health, interval: 30s, count: 3, failureLimit: 1}
+    - waitFor: {check: Warm, interval: 15s, timeout: 15m}
+    - analyze: {check: Latency, interval: 30s, count: 5, failureLimit: 1}
+    - {setWeight: 50, canaryReplicas: 2}
+    - waitFor: {check: Warm, interval: 15s, timeout: 15m}
+    - analyze: {check: Latency, interval: 30s, count: 5, failureLimit: 1}
+  promotion:
+    scaleDownDelay: 5m

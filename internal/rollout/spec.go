@@ -1,0 +1,131 @@
+package rollout
+
+import (
+	"errors"
+	"fmt"
+	"hash/fnv"
+	"time"
+)
+
+// WarmUpWindows is how many consecutive windows of canary hit rate must agree
+// before the cache counts as warm.
+const WarmUpWindows = 3
+
+type Check string
+
+const (
+	// CheckHealth compares signals that do not depend on the KV cache: ITL,
+	// errors, overflow, and the gap between set and observed share.
+	CheckHealth Check = "Health"
+	// CheckLatency adds TTFT to CheckHealth and is valid only on a warm canary.
+	CheckLatency Check = "Latency"
+)
+
+type Spec struct {
+	CanaryDeployment string
+	StableReplicas   int
+	Steps            []Step
+	ScaleDownDelay   time.Duration
+	// KeepHistory limits the retired Deployments kept; nil never deletes one.
+	KeepHistory     *int
+	ProgressTimeout time.Duration
+	Window          time.Duration
+	Limits          Limits
+	Paused          bool
+	Abort           bool
+}
+
+// Step has exactly one field set.
+type Step struct {
+	SetWeight *SetWeight
+	WarmUp    *WarmUp
+	Analyze   *Analyze
+}
+
+type SetWeight struct {
+	Percent        int
+	CanaryReplicas int
+}
+
+type WarmUp struct {
+	Interval time.Duration
+	Timeout  time.Duration
+}
+
+type Analyze struct {
+	Check        Check
+	Interval     time.Duration
+	Count        int
+	FailureLimit int
+}
+
+type Limits struct {
+	ITLIncreasePercent       int
+	TTFTIncreasePercent      int
+	ErrorRateIncreasePercent int
+	OverflowPercent          int
+	ShareGapPercent          int
+	WarmUpTolerancePercent   int
+	MinRequests              int
+}
+
+func (s Spec) Validate() error {
+	if s.CanaryDeployment == "" {
+		return errors.New("canary.deploymentRef.name is required")
+	}
+	if s.StableReplicas < 1 {
+		return errors.New("stableReplicas must be at least 1")
+	}
+	if s.Window <= 0 {
+		return errors.New("analysis.window must be positive")
+	}
+	weight, weighted, warm := 0, false, false
+	for i, step := range s.Steps {
+		switch {
+		case step.SetWeight != nil:
+			if step.SetWeight.Percent > 0 && step.SetWeight.CanaryReplicas < 1 {
+				return fmt.Errorf("steps[%d]: canaryReplicas must be at least 1 when setWeight is above 0", i)
+			}
+			weight, weighted, warm = step.SetWeight.Percent, true, false
+		case step.WarmUp != nil:
+			if !weighted || weight == 0 {
+				return fmt.Errorf("steps[%d]: waitFor needs an earlier setWeight above 0", i)
+			}
+			if step.WarmUp.Timeout <= WarmUpWindows*s.Window {
+				return fmt.Errorf("steps[%d]: waitFor.timeout must exceed %s, the time needed to observe a plateau", i, WarmUpWindows*s.Window)
+			}
+			warm = true
+		case step.Analyze != nil:
+			if !weighted || weight == 0 {
+				return fmt.Errorf("steps[%d]: analyze needs an earlier setWeight above 0", i)
+			}
+			if weight == 100 {
+				return fmt.Errorf("steps[%d]: analyze at weight 100 has no stable traffic to compare with", i)
+			}
+			if step.Analyze.Check == CheckLatency && !warm {
+				return fmt.Errorf("steps[%d]: check %s needs a waitFor after the last setWeight, because TTFT depends on a warm cache", i, CheckLatency)
+			}
+			if step.Analyze.FailureLimit >= step.Analyze.Count {
+				return fmt.Errorf("steps[%d]: failureLimit must be below count", i)
+			}
+		default:
+			return fmt.Errorf("steps[%d]: one of setWeight, waitFor, analyze is required", i)
+		}
+	}
+	return nil
+}
+
+func (s Spec) stepsHash() string {
+	hash := fnv.New64a()
+	for _, step := range s.Steps {
+		switch {
+		case step.SetWeight != nil:
+			fmt.Fprintf(hash, "weight%+v;", *step.SetWeight)
+		case step.WarmUp != nil:
+			fmt.Fprintf(hash, "warm%+v;", *step.WarmUp)
+		case step.Analyze != nil:
+			fmt.Fprintf(hash, "analyze%+v;", *step.Analyze)
+		}
+	}
+	return fmt.Sprintf("%016x", hash.Sum64())
+}

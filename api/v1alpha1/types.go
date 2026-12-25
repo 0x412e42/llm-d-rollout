@@ -1,0 +1,256 @@
+package v1alpha1
+
+import metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+// InferenceCanary rolls out model-server versions in an InferencePool by
+// driving the traffic split of the Endpoint Picker's rollout screener.
+// +kubebuilder:object:root=true
+// +kubebuilder:subresource:status
+// +kubebuilder:resource:shortName=icanary
+// +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
+// +kubebuilder:printcolumn:name="Step",type=integer,JSONPath=`.status.currentStep`
+// +kubebuilder:printcolumn:name="Percent",type=integer,JSONPath=`.status.appliedPercent`
+// +kubebuilder:printcolumn:name="Stable",type=string,JSONPath=`.status.stable.version`
+// +kubebuilder:printcolumn:name="Canary",type=string,JSONPath=`.status.canary.version`
+// +kubebuilder:printcolumn:name="Message",type=string,JSONPath=`.status.message`
+type InferenceCanary struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	Spec   InferenceCanarySpec   `json:"spec"`
+	Status InferenceCanaryStatus `json:"status,omitempty"`
+}
+
+// +kubebuilder:object:root=true
+type InferenceCanaryList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []InferenceCanary `json:"items"`
+}
+
+type InferenceCanarySpec struct {
+	EPP EPPReference `json:"epp"`
+
+	// VersionLabel must equal the screener's revisionGating.revisionLabelKey.
+	// +kubebuilder:validation:MinLength=1
+	VersionLabel string `json:"versionLabel"`
+
+	// +kubebuilder:default={key: "track", stable: "stable", canary: "canary", old: "old", pending: "pending"}
+	ClassLabel ClassLabel `json:"classLabel,omitempty"`
+
+	Canary CanaryReference `json:"canary"`
+
+	// StableReplicas is the size of a promoted version.
+	// +kubebuilder:validation:Minimum=1
+	StableReplicas int32 `json:"stableReplicas"`
+
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=50
+	Steps []Step `json:"steps"`
+
+	// +kubebuilder:default={}
+	Analysis Analysis `json:"analysis,omitempty"`
+
+	// +kubebuilder:default={}
+	Promotion Promotion `json:"promotion,omitempty"`
+
+	// ProgressTimeout bounds waiting for canary pods and for the router to
+	// apply a share. Exceeding it rolls back.
+	// +kubebuilder:default="30m"
+	ProgressTimeout metav1.Duration `json:"progressTimeout,omitempty"`
+
+	// Paused holds the rollout at its current share.
+	Paused bool `json:"paused,omitempty"`
+
+	// Abort rolls back until traffic has switched to the new version; after
+	// that it only keeps the next rollout from starting.
+	Abort bool `json:"abort,omitempty"`
+}
+
+type EPPReference struct {
+	ConfigMap ConfigMapKey `json:"configMap"`
+
+	// ScreenerName is required only when the config has several rollout screeners.
+	ScreenerName string `json:"screenerName,omitempty"`
+}
+
+type ConfigMapKey struct {
+	// +kubebuilder:validation:MinLength=1
+	Name string `json:"name"`
+	// +kubebuilder:default=default-plugins.yaml
+	Key string `json:"key,omitempty"`
+}
+
+// ClassLabel names the pod label, and its values, that split traffic.
+// +kubebuilder:validation:XValidation:rule="[self.stable, self.canary, self.old, self.pending].all(a, [self.stable, self.canary, self.old, self.pending].exists_one(b, a == b))",message="class values must be distinct"
+type ClassLabel struct {
+	// +kubebuilder:default=track
+	// +kubebuilder:validation:MaxLength=317
+	Key string `json:"key,omitempty"`
+	// +kubebuilder:default=stable
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	Stable string `json:"stable,omitempty"`
+	// +kubebuilder:default=canary
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	Canary string `json:"canary,omitempty"`
+	// +kubebuilder:default=old
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	Old string `json:"old,omitempty"`
+	// Pending is the value pod templates carry.
+	// +kubebuilder:default=pending
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	Pending string `json:"pending,omitempty"`
+}
+
+type CanaryReference struct {
+	DeploymentRef DeploymentReference `json:"deploymentRef"`
+}
+
+type DeploymentReference struct {
+	// +kubebuilder:validation:MinLength=1
+	Name string `json:"name"`
+}
+
+// Step is one action. Steps run in order.
+// +kubebuilder:validation:XValidation:rule="[has(self.setWeight), has(self.waitFor), has(self.analyze)].exists_one(s, s)",message="exactly one of setWeight, waitFor, analyze is required"
+// +kubebuilder:validation:XValidation:rule="has(self.setWeight) == has(self.canaryReplicas)",message="setWeight and canaryReplicas go together"
+type Step struct {
+	// SetWeight is the canary's percent of traffic.
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=100
+	SetWeight *int32 `json:"setWeight,omitempty"`
+	// +kubebuilder:validation:Minimum=0
+	CanaryReplicas *int32   `json:"canaryReplicas,omitempty"`
+	WaitFor        *WaitFor `json:"waitFor,omitempty"`
+	Analyze        *Analyze `json:"analyze,omitempty"`
+}
+
+type WaitFor struct {
+	// Check Warm waits until the canary's cache hit rate plateaus.
+	// +kubebuilder:validation:Enum=Warm
+	// +kubebuilder:default=Warm
+	Check string `json:"check,omitempty"`
+	// +kubebuilder:default="15s"
+	Interval metav1.Duration `json:"interval,omitempty"`
+	// Timeout rolls back when the check has not become true.
+	Timeout metav1.Duration `json:"timeout"`
+}
+
+type Analyze struct {
+	// Check Health compares ITL, errors, overflow, and the share gap. Check
+	// Latency adds TTFT and needs a waitFor after the last setWeight.
+	// +kubebuilder:validation:Enum=Health;Latency
+	// +kubebuilder:default=Health
+	Check string `json:"check,omitempty"`
+	// +kubebuilder:default="30s"
+	Interval metav1.Duration `json:"interval,omitempty"`
+	// Count is the number of samples. Samples with too little traffic do not count.
+	// +kubebuilder:default=5
+	// +kubebuilder:validation:Minimum=1
+	Count int32 `json:"count,omitempty"`
+	// FailureLimit is how many samples may fail.
+	// +kubebuilder:default=1
+	// +kubebuilder:validation:Minimum=0
+	FailureLimit int32 `json:"failureLimit,omitempty"`
+}
+
+// Analysis limits are relative to the stable version.
+type Analysis struct {
+	// Window is the range of each metric sample.
+	// +kubebuilder:default="1m"
+	Window metav1.Duration `json:"window,omitempty"`
+	// MinRequests is needed per version and window for a sample to count.
+	// +kubebuilder:default=20
+	// +kubebuilder:validation:Minimum=1
+	MinRequests int32 `json:"minRequests,omitempty"`
+	// +kubebuilder:default=20
+	// +kubebuilder:validation:Minimum=0
+	MaxITLIncreasePercent int32 `json:"maxITLIncreasePercent,omitempty"`
+	// +kubebuilder:default=20
+	// +kubebuilder:validation:Minimum=0
+	MaxTTFTIncreasePercent int32 `json:"maxTTFTIncreasePercent,omitempty"`
+	// MaxErrorRateIncreasePercent is in percentage points.
+	// +kubebuilder:default=5
+	// +kubebuilder:validation:Minimum=0
+	MaxErrorRateIncreasePercent int32 `json:"maxErrorRateIncreasePercent,omitempty"`
+	// MaxOverflowPercent bounds canary requests sent away because it was full.
+	// +kubebuilder:default=5
+	// +kubebuilder:validation:Minimum=0
+	MaxOverflowPercent int32 `json:"maxOverflowPercent,omitempty"`
+	// MaxShareGapPercent bounds the distance, in percentage points, between
+	// the set and the observed canary share.
+	// +kubebuilder:default=10
+	// +kubebuilder:validation:Minimum=0
+	MaxShareGapPercent int32 `json:"maxShareGapPercent,omitempty"`
+	// WarmUpTolerancePercent is how far, in percentage points, the hit rate
+	// may move over three windows and still count as a plateau.
+	// +kubebuilder:default=5
+	// +kubebuilder:validation:Minimum=0
+	WarmUpTolerancePercent int32 `json:"warmUpTolerancePercent,omitempty"`
+}
+
+type Promotion struct {
+	// ScaleDownDelay keeps the replaced version running without traffic.
+	// +kubebuilder:default="5m"
+	ScaleDownDelay metav1.Duration `json:"scaleDownDelay,omitempty"`
+	// KeepHistory is how many replaced Deployments to keep at zero replicas;
+	// older ones are deleted. Unset never deletes.
+	// +kubebuilder:validation:Minimum=0
+	KeepHistory *int32 `json:"keepHistory,omitempty"`
+}
+
+type RevisionStatus struct {
+	Deployment string `json:"deployment"`
+	Version    string `json:"version"`
+}
+
+// InferenceCanaryStatus is written only by the controller and is sufficient to
+// resume a rollout after a restart.
+type InferenceCanaryStatus struct {
+	ObservedGeneration int64  `json:"observedGeneration,omitempty"`
+	Phase              string `json:"phase,omitempty"`
+	Message            string `json:"message,omitempty"`
+	// Reason explains the last rollback.
+	Reason string `json:"reason,omitempty"`
+
+	Stable   *RevisionStatus `json:"stable,omitempty"`
+	Canary   *RevisionStatus `json:"canary,omitempty"`
+	Previous *RevisionStatus `json:"previous,omitempty"`
+	// Rejected is the last rolled-back version. It is not retried until its
+	// version label or the deploymentRef changes.
+	Rejected *RevisionStatus  `json:"rejected,omitempty"`
+	History  []RevisionStatus `json:"history,omitempty"`
+
+	CurrentStep    int32  `json:"currentStep"`
+	StepsHash      string `json:"stepsHash,omitempty"`
+	AppliedPercent int32  `json:"appliedPercent"`
+	// ObservedShare is the canary's fraction of requests in the last sample.
+	ObservedShare string `json:"observedShare,omitempty"`
+	// UnlabeledPods counts pods in the screener scope that get no traffic
+	// because they belong to no active version yet.
+	UnlabeledPods int32 `json:"unlabeledPods"`
+
+	StepStartedAt       *metav1.Time `json:"stepStartedAt,omitempty"`
+	ShareAcknowledgedAt *metav1.Time `json:"shareAcknowledgedAt,omitempty"`
+	WarmedAt            *metav1.Time `json:"warmedAt,omitempty"`
+	SwitchedAt          *metav1.Time `json:"switchedAt,omitempty"`
+	PausedAt            *metav1.Time `json:"pausedAt,omitempty"`
+
+	Samples SampleStatus `json:"samples,omitempty"`
+
+	// +listType=map
+	// +listMapKey=type
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
+}
+
+// SampleStatus covers the current step.
+type SampleStatus struct {
+	LastAt       *metav1.Time `json:"lastAt,omitempty"`
+	Completed    int32        `json:"completed,omitempty"`
+	Failed       int32        `json:"failed,omitempty"`
+	Inconclusive int32        `json:"inconclusive,omitempty"`
+}

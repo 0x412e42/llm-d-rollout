@@ -1,0 +1,100 @@
+# InferenceCanary
+
+A controller that rolls out a model-server version in an llm-d InferencePool.
+It drives `trafficSplit` of the `disaggregatedset-rollout-screener`, compares
+the canary with stable, and promotes or rolls back.
+
+A new version starts with a cold KV cache, so its TTFT is worse even when it is
+healthy. The controller judges ITL and errors from the start, and TTFT only
+after the canary's cache hit rate has stopped rising.
+
+Alpha. Single-role pools with one EPP replica.
+
+## Requirements
+
+- EPP with `--watch-config-file`, `--allow-experimental-plugins`, and a
+  screener that has one entry in `requiredRoles`.
+- An EPP that treats pods of one revision with different classes as separate
+  groups. Without it, promotion misroutes traffic while pods are relabeled.
+- Prometheus that scrapes EPP and the vLLM pods with `namespace` and `pod` labels.
+- One Deployment per version. The version label is in the selector and in the
+  pod template. The template carries `track: pending`; `track` is not in the
+  selector. The controller refuses to start a rollout otherwise.
+
+## Use
+
+```shell
+kubectl kustomize config | kubectl -n <namespace> apply -f -
+kubectl -n <namespace> apply -f config/samples/inferencecanary.yaml
+```
+
+Set the namespace, image, `PROMETHEUS_URL`, and the ConfigMap name in
+`config/rbac/rbac.yaml` with an overlay. `test/e2e/run.sh` has an example.
+Apply `config/rbac/prune-history.yaml` only with `promotion.keepHistory`, which
+deletes replaced Deployments.
+
+Start a rollout by pointing `spec.canary.deploymentRef` at a new Deployment
+with zero replicas. On creation, the only running Deployment in the screener
+scope becomes stable; if there are several, the one whose pods carry
+`track: stable`.
+
+## How it works
+
+| Phase | What happens |
+|---|---|
+| `Preparing` | The split pins canary, old, and pending to 0. Canary pods stay pending until EPP has loaded it. |
+| `Progressing` | Steps run. `setWeight` finishes when EPP reports a config load after the write and the exact share. |
+| `ScalingUp` | The canary grows to `stableReplicas` at its last share. |
+| `Switching` | Canary pods become stable, then the previous pods become old. |
+| `Draining` | The previous version keeps running for `scaleDownDelay`, then scales to 0. |
+| `RollingBack` | The share goes to 0. The canary scales to 0 only after EPP acknowledges. |
+
+Each reconcile carries out the effects of the phase in `status`, then records at
+most one decision. The next reconcile acts on it, so a restart at any point
+repeats idempotent work and continues.
+
+The stable class is never listed in `percent`. A listed stable class would not
+take back the share of a canary that has no Ready pod, and those requests would
+get `503`.
+
+### Signals
+
+| Signal | Source | Compared |
+|---|---|---|
+| ITL p95 | `vllm:inter_token_latency_seconds` | from the start |
+| Errors | EPP selections minus vLLM completions | from the start |
+| Overflow | `revision_overflow_total` from the canary | from the start |
+| Share gap | canary part of `revision_selection_total` | from the start |
+| TTFT p95 | `vllm:time_to_first_token_seconds` | after `waitFor: Warm` |
+
+A sample with fewer than `minRequests` per version does not count. The rollout
+holds its share until there is enough traffic.
+
+## Limits
+
+- The error rate is an estimate, because no metric reports errors per revision.
+  A noise margin of `2 * sqrt(1/stable + 1/canary)` requests is added to
+  `maxErrorRateIncreasePercent`: 15 points at 700 and 230 requests, 4 points at
+  7000 and 3000. Use a longer `analysis.window` to detect smaller increases.
+  Requests that are long compared to the window also look like errors.
+- If EPP is down, the standalone chart's Envoy sends requests to any Ready pod
+  in the pool, including pending ones. The controller cannot prevent it.
+- A pod without any class label gets traffic until the controller labels it.
+- `trafficSplit.routes` to the canary add traffic on top of its percent, which
+  widens the share gap.
+- `abort` has no effect after `Switching`. To go back, set `deploymentRef` to
+  the previous Deployment.
+- Deleting the InferenceCanary leaves the split, labels, and replicas as they are.
+- An HPA on the canary or on the previous Deployment conflicts with scaling.
+
+## Develop
+
+```shell
+make generate   # CRD and deepcopy; run it first in a new checkout, deepcopy is not committed
+make build      # bin/manager
+make test       # unit tests with the race detector
+make e2e        # acceptance scenarios on a dedicated kind cluster
+```
+
+`make e2e` needs `kind`, `helm`, `docker`, the llm-d-router checkout next to this
+repository, and the images listed in `test/e2e/run.sh` in the local Docker.
