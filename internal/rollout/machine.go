@@ -102,12 +102,6 @@ func (t *tick) enforce(ctx context.Context) error {
 }
 
 func (t *tick) applyShare(ctx context.Context) error {
-	if t.state.AppliedPercent == 0 {
-		if err := t.Router.Reset(ctx); err != nil {
-			return fmt.Errorf("reset canary share: %w", err)
-		}
-		return nil
-	}
 	if err := t.Router.SetShare(ctx, t.state.AppliedPercent); err != nil {
 		return fmt.Errorf("set canary share to %d%%: %w", t.state.AppliedPercent, err)
 	}
@@ -337,8 +331,7 @@ func (t *tick) waitForProgress(target string) {
 }
 
 func (t *tick) wait(target string) {
-	t.out.Message = "waiting for " + target
-	t.out.RequeueAfter = pollInterval
+	t.waitUntil(t.now.Add(pollInterval), target)
 }
 
 func (t *tick) waitUntil(deadline time.Time, target string) {

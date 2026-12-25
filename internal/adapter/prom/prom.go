@@ -73,7 +73,6 @@ func gatingShare(namespace, screener string) string {
 	return fmt.Sprintf("%s{namespace=%q,plugin_name=%q}", gatingShareMetric, namespace, screener)
 }
 
-// Analysis compares two versions served by one screener.
 type Analysis struct {
 	Client
 	Namespace string

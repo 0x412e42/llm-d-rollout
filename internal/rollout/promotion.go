@@ -10,10 +10,8 @@ import (
 // small share and would not survive taking all traffic.
 func (t *tick) scaleUp(ctx context.Context) error {
 	canary := t.snapshot.Deployments[t.state.Canary.Deployment]
-	if canary.Replicas != t.spec.StableReplicas {
-		if err := t.Workload.Scale(ctx, canary.Name, t.spec.StableReplicas); err != nil {
-			return fmt.Errorf("scale up canary: %w", err)
-		}
+	if err := t.Workload.Scale(ctx, canary.Name, t.spec.StableReplicas); err != nil {
+		return fmt.Errorf("scale up canary: %w", err)
 	}
 	if ready := canary.ready(ClassCanary); ready < t.spec.StableReplicas {
 		t.waitForProgress(fmt.Sprintf("canary pods: %d of %d ready", ready, t.spec.StableReplicas))

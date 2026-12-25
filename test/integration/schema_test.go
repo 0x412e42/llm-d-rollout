@@ -1,0 +1,78 @@
+package integration
+
+import (
+	"reflect"
+	"strings"
+	"testing"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"llm-d-rollout/api/v1alpha1"
+	"llm-d-rollout/test/internal/testkube"
+)
+
+func TestSchemaFillsDefaults(t *testing.T) {
+	t.Parallel()
+	namespace := testkube.NewNamespace(t, admin, "defaults")
+	namespace.Create(newCanary())
+	spec := testkube.Get(namespace, testkube.CanaryName, &v1alpha1.InferenceCanary{}).Spec
+	want := v1alpha1.ClassLabel{Key: "track", Stable: "stable", Canary: "canary", Old: "old", Pending: "pending"}
+	if spec.ClassLabel != want {
+		t.Errorf("classLabel = %+v, want %+v", spec.ClassLabel, want)
+	}
+	if spec.Analysis.MinRequests != 20 || spec.ProgressTimeout.Minutes() != 30 {
+		t.Errorf("minRequests = %d, progressTimeout = %s; want 20 and 30m", spec.Analysis.MinRequests, spec.ProgressTimeout.Duration)
+	}
+}
+
+func TestSchemaKeepsExplicitZeros(t *testing.T) {
+	t.Parallel()
+	namespace := testkube.NewNamespace(t, admin, "zeros")
+	canary := newCanary()
+	analysis := v1alpha1.Analysis{
+		MaxITLIncreasePercent: new(int32(0)), MaxTTFTIncreasePercent: new(int32(0)), MaxErrorRateIncreasePercent: new(int32(0)),
+		MaxOverflowPercent: new(int32(0)), MaxShareGapPercent: new(int32(0)), WarmUpTolerancePercent: new(int32(0)),
+	}
+	canary.Spec.Analysis = analysis
+	canary.Spec.Steps[2].Analyze.FailureLimit = new(int32(0))
+	canary.Spec.Promotion.ScaleDownDelay = &metav1.Duration{}
+	namespace.Create(canary)
+
+	spec := testkube.Get(namespace, testkube.CanaryName, &v1alpha1.InferenceCanary{}).Spec
+	analysis.Window, analysis.MinRequests = spec.Analysis.Window, spec.Analysis.MinRequests
+	if !reflect.DeepEqual(spec.Analysis, analysis) {
+		t.Errorf("analysis limits = %+v, want zeros", spec.Analysis)
+	}
+	if limit := spec.Steps[2].Analyze.FailureLimit; limit == nil || *limit != 0 {
+		t.Errorf("failureLimit = %v, want 0", limit)
+	}
+	if delay := spec.Promotion.ScaleDownDelay; delay == nil || delay.Duration != 0 {
+		t.Errorf("scaleDownDelay = %v, want 0s", delay)
+	}
+}
+
+func TestSchemaRejectsInvalidSpecs(t *testing.T) {
+	t.Parallel()
+	namespace := testkube.NewNamespace(t, admin, "invalid")
+	percent := int32(101)
+	tests := map[string]struct {
+		change func(*v1alpha1.InferenceCanarySpec)
+		want   string
+	}{
+		"two_actions_in_a_step":   {func(s *v1alpha1.InferenceCanarySpec) { s.Steps[0].WaitFor = s.Steps[1].WaitFor }, "exactly one of"},
+		"weight_without_replicas": {func(s *v1alpha1.InferenceCanarySpec) { s.Steps[0].CanaryReplicas = nil }, "go together"},
+		"weight_above_100":        {func(s *v1alpha1.InferenceCanarySpec) { s.Steps[0].SetWeight = &percent }, "less than or equal to 100"},
+		"equal_classes":           {func(s *v1alpha1.InferenceCanarySpec) { s.ClassLabel.Old = "stable" }, "must be distinct"},
+		"no_steps":                {func(s *v1alpha1.InferenceCanarySpec) { s.Steps = nil }, "spec.steps"},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			canary := newCanary()
+			canary.Namespace = namespace.Name
+			test.change(&canary.Spec)
+			if err := admin.Create(t.Context(), canary); err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Errorf("error = %v, want one with %q", err, test.want)
+			}
+		})
+	}
+}

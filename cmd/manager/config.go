@@ -3,8 +3,12 @@ package main
 import (
 	"errors"
 	"flag"
+	"fmt"
+	"net/url"
 	"os"
+	"strings"
 
+	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 )
 
@@ -30,11 +34,29 @@ func parseFlags() config {
 }
 
 func (c config) validate() error {
-	if c.namespace == "" {
+	return errors.Join(validateNamespace(c.namespace), validatePrometheusURL(c.prometheusURL))
+}
+
+func validateNamespace(namespace string) error {
+	if namespace == "" {
 		return errors.New("--namespace is required")
 	}
-	if c.prometheusURL == "" {
+	if problems := validation.IsDNS1123Label(namespace); len(problems) > 0 {
+		return fmt.Errorf("--namespace %q: %s", namespace, strings.Join(problems, "; "))
+	}
+	return nil
+}
+
+func validatePrometheusURL(address string) error {
+	if address == "" {
 		return errors.New("--prometheus-url is required")
+	}
+	parsed, err := url.Parse(address)
+	if err != nil {
+		return fmt.Errorf("--prometheus-url: %w", err)
+	}
+	if parsed.Scheme != "http" && parsed.Scheme != "https" || parsed.Hostname() == "" {
+		return fmt.Errorf("--prometheus-url %q must look like http://host:port", address)
 	}
 	return nil
 }

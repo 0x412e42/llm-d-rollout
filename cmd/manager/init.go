@@ -29,12 +29,13 @@ func newManager(config config) (ctrl.Manager, error) {
 		return nil, fmt.Errorf("register API types: %w", err)
 	}
 	mgr, err := ctrl.NewManager(kubeConfig, ctrl.Options{
-		Scheme:                 scheme,
-		Cache:                  cache.Options{DefaultNamespaces: map[string]cache.Config{config.namespace: {}}},
-		Metrics:                server.Options{BindAddress: config.metricsAddress},
-		HealthProbeBindAddress: config.probeAddress,
-		LeaderElection:         config.leaderElection,
-		LeaderElectionID:       "inference-canary.rollout.llm-d.ai",
+		Scheme:                  scheme,
+		Cache:                   cache.Options{DefaultNamespaces: map[string]cache.Config{config.namespace: {}}},
+		Metrics:                 server.Options{BindAddress: config.metricsAddress},
+		HealthProbeBindAddress:  config.probeAddress,
+		LeaderElection:          config.leaderElection,
+		LeaderElectionID:        "inference-canary.rollout.llm-d.ai",
+		LeaderElectionNamespace: config.namespace,
 		// The process exits right after the manager stops, so the lease can be
 		// handed over at once.
 		LeaderElectionReleaseOnCancel: true,

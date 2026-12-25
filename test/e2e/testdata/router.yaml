@@ -1,0 +1,770 @@
+---
+# Source: llm-d-router-standalone/templates/epp.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: router-epp
+  namespace: e2e-namespace
+  labels:
+    app.kubernetes.io/name: router-epp
+    app.kubernetes.io/version: "0.0.0"
+
+---
+# Source: llm-d-router-standalone/templates/epp.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: router-epp
+  namespace: e2e-namespace
+data:
+  payload-agnostic.yaml: |
+    # Request-format agnostic routing. Use this when the request format is
+    # unknown or unsupported, so the EPP cannot rely on scorers that read the
+    # request body (e.g. the prefix-cache scorer). The passthrough parser does
+    # not parse the body, and routing falls back to backend-state scorers:
+    #   - active-request-scorer  : prefers the least busy endpoint
+    #   - session-affinity-scorer: keeps a session pinned to the same endpoint
+    # Select it by setting router.epp.pluginsConfigFile: payload-agnostic.yaml
+    apiVersion: llm-d.ai/v1
+    kind: EndpointPickerConfig
+    plugins:
+    - type: passthrough-parser
+    - type: active-request-scorer
+    - type: session-affinity-scorer
+    requestHandler:
+      parsers:
+      - pluginRef: passthrough-parser
+    schedulingProfiles:
+    - name: default
+      plugins:
+      - pluginRef: active-request-scorer
+        weight: 1
+      - pluginRef: session-affinity-scorer
+        weight: 1
+  default-plugins.yaml: |
+    apiVersion: llm-d.ai/v1
+    kind: EndpointPickerConfig
+    plugins:
+    - type: disaggregatedset-rollout-screener
+      parameters:
+        scope:
+          labelSelector: app=sim
+        revisionGating:
+          mode: max-role
+          requiredRoles: [worker]
+          revisionLabelKey: revision
+          roleLabelKey: role
+          localCoordination: true
+          affinity:
+            mode: prefix
+            sources:
+            - header: x-session-id
+    - type: queue-scorer
+    - type: prefix-cache-scorer
+    - type: metrics-data-source
+      parameters: {scheme: "http", path: "/metrics", insecureSkipVerify: true}
+    - type: core-metrics-extractor
+    schedulingProfiles:
+    - name: default
+      plugins:
+      - {pluginRef: queue-scorer, weight: 1}
+      - {pluginRef: prefix-cache-scorer, weight: 3}
+
+---
+# Source: llm-d-router-standalone/templates/epp.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: router-envoy
+  namespace: e2e-namespace
+data:
+  envoy.yaml: |
+    admin:
+      address:
+        socket_address:
+          address: 127.0.0.1
+          port_value: 19000
+      access_log:
+        - name: envoy.access_loggers.file
+          typed_config:
+            "@type": type.googleapis.com/envoy.extensions.access_loggers.file.v3.FileAccessLog
+            path: /dev/null
+    # Envoy limits RE2 programs to 100 instructions by default. Size
+    # the limit for the full, escaped set of operator-selected routes.
+    layered_runtime:
+      layers:
+        - name: client_routes
+          static_layer:
+            re2.max_program_size.error_level: 2538
+    static_resources:
+      listeners:
+        - name: envoy-proxy-ready-0.0.0.0-19001
+          address:
+            socket_address:
+              address: 0.0.0.0
+              port_value: 19001
+          additional_addresses:
+          - address:
+              socket_address:
+                address: "::"
+                port_value: 19001
+          filter_chains:
+            - filters:
+                - name: envoy.filters.network.http_connection_manager
+                  typed_config:
+                    "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+                    stat_prefix: envoy-ready-http
+                    route_config:
+                      name: local_route
+                      virtual_hosts:
+                        - name: prometheus_stats
+                          domains: ["*"]
+                          routes:
+                            - match:
+                                prefix: "/stats/prometheus"
+                              route:
+                                cluster: "prometheus_stats"
+                    http_filters:
+                      - name: envoy.filters.http.health_check
+                        typed_config:
+                          "@type": type.googleapis.com/envoy.extensions.filters.http.health_check.v3.HealthCheck
+                          pass_through_mode: false
+                          headers:
+                            - name: ":path"
+                              string_match:
+                                exact: "/ready"
+                      - name: envoy.filters.http.router
+                        typed_config:
+                          "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+        - name: vllm
+          address:
+            socket_address:
+              address: 0.0.0.0
+              port_value: 8081
+          additional_addresses:
+          - address:
+              socket_address:
+                address: "::"
+                port_value: 8081
+          per_connection_buffer_limit_bytes: 32768
+          access_log:
+            - name: envoy.access_loggers.file
+              filter:
+                response_flag_filter:
+                  flags: ["NR"]
+              typed_config:
+                "@type": type.googleapis.com/envoy.extensions.access_loggers.file.v3.FileAccessLog
+                path: /dev/stdout
+                log_format:
+                  omit_empty_values: true
+                  json_format:
+                    bytes_sent: '%BYTES_SENT%'
+                    cluster: '%UPSTREAM_CLUSTER%'
+                    details: '%RESPONSE_CODE_DETAILS%'
+                    duration_ms: '%DURATION%'
+                    flags: '%RESPONSE_FLAGS%'
+                    method: '%REQ(:METHOD)%'
+                    start_time: '%START_TIME%'
+                    status: '%RESPONSE_CODE%'
+                    termination: '%CONNECTION_TERMINATION_DETAILS%'
+                    upstream: '%UPSTREAM_HOST%'
+                    upstream_failure: '%UPSTREAM_TRANSPORT_FAILURE_REASON%'
+          filter_chains:
+            - name: vllm
+              filters:
+                - name: envoy.filters.network.http_connection_manager
+                  typed_config:
+                    "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+                    stat_prefix: http-8081
+                    # Only EPP may set the destination header. Removing any client-supplied value
+                    # before route selection keeps clients from picking the backend themselves.
+                    early_header_mutation_extensions:
+                      - name: envoy.http.early_header_mutation.header_mutation
+                        typed_config:
+                          "@type": type.googleapis.com/envoy.extensions.http.early_header_mutation.header_mutation.v3.HeaderMutation
+                          mutations:
+                            - remove: x-gateway-destination-endpoint
+                    route_config:
+                      name: vllm
+                      virtual_hosts:
+                        - name: vllm-default
+                          domains: ["*"]
+                          routes:
+                            - match:
+                                safe_regex:
+                                  regex: "^(/health|/healthz|/readyz|/v1/models|/openai/v1/models|/v1/chat/completions|/v1/chat/completions/|/v1/chat/completions/render|/v1/completions|/v1/completions/|/v1/completions/render|/v1/responses|/v1/responses/|/v1/responses/compact|/v1/responses/input_tokens|/v1/conversations|/v1/decisions|/v1/systemone|/v1/messages|/v1/messages/|/v1/messages/count_tokens|/v1/messages/render|/v1/messages/batches|/v1/embeddings|/v1/files|/rerank|/v1/rerank|/v2/rerank|/score|/v1/score|/pooling|/classify|/v1/classify|/v1/audio/generate|/v1/audio/speech|/v1/audio/transcriptions|/v1/audio/translations|/v1/images/edits|/v1/images/generations|/v1/videos|/v1/videos/sync|/v1/realtime|/inference/v1/generate|/inference/v1/generate/|/generate|/generate/|/grpc\\.health\\.v1\\.Health/Check|/sglang\\.api\\.v1\\.SglangService/HealthCheck|/vllm\\.grpc\\.engine\\.VllmEngine/HealthCheck|/v1/(models|requests)/[A-Za-z0-9_~-][A-Za-z0-9._~-]*|/v1/(files|videos)/[A-Za-z0-9_~-][A-Za-z0-9._~-]*(/content)?|/v1/responses/[A-Za-z0-9_~-][A-Za-z0-9._~-]*(/(input_items|cancel))?|/v1/conversations/[A-Za-z0-9_~-][A-Za-z0-9._~-]*(/items(/[A-Za-z0-9_~-][A-Za-z0-9._~-]*)?)?|/v1/chat/completions/[A-Za-z0-9_~-][A-Za-z0-9._~-]*(/messages)?|/v1/messages/batches/[A-Za-z0-9_~-][A-Za-z0-9._~-]*(/(results|cancel))?)$"
+                                # EPP sets this header and clears the route cache, so requests it
+                                # scheduled re-match here and go to the endpoint it picked.
+                                headers:
+                                  - name: x-gateway-destination-endpoint
+                                    present_match: true
+                              route:
+                                cluster: original_destination_cluster
+                                timeout: 86400s
+                                idle_timeout: 86400s
+                                upgrade_configs:
+                                  - upgrade_type: websocket
+                              typed_per_filter_config:
+                                envoy.filters.http.ext_proc:
+                                  "@type": type.googleapis.com/envoy.config.route.v3.FilterConfig
+                                  config: {}
+                            # Fail-open: EPP was unreachable and set no destination, so load-balance
+                            # across the model servers without endpoint picking.
+                            - match:
+                                safe_regex:
+                                  regex: "^(/health|/healthz|/readyz|/v1/models|/openai/v1/models|/v1/chat/completions|/v1/chat/completions/|/v1/chat/completions/render|/v1/completions|/v1/completions/|/v1/completions/render|/v1/responses|/v1/responses/|/v1/responses/compact|/v1/responses/input_tokens|/v1/conversations|/v1/decisions|/v1/systemone|/v1/messages|/v1/messages/|/v1/messages/count_tokens|/v1/messages/render|/v1/messages/batches|/v1/embeddings|/v1/files|/rerank|/v1/rerank|/v2/rerank|/score|/v1/score|/pooling|/classify|/v1/classify|/v1/audio/generate|/v1/audio/speech|/v1/audio/transcriptions|/v1/audio/translations|/v1/images/edits|/v1/images/generations|/v1/videos|/v1/videos/sync|/v1/realtime|/inference/v1/generate|/inference/v1/generate/|/generate|/generate/|/grpc\\.health\\.v1\\.Health/Check|/sglang\\.api\\.v1\\.SglangService/HealthCheck|/vllm\\.grpc\\.engine\\.VllmEngine/HealthCheck|/v1/(models|requests)/[A-Za-z0-9_~-][A-Za-z0-9._~-]*|/v1/(files|videos)/[A-Za-z0-9_~-][A-Za-z0-9._~-]*(/content)?|/v1/responses/[A-Za-z0-9_~-][A-Za-z0-9._~-]*(/(input_items|cancel))?|/v1/conversations/[A-Za-z0-9_~-][A-Za-z0-9._~-]*(/items(/[A-Za-z0-9_~-][A-Za-z0-9._~-]*)?)?|/v1/chat/completions/[A-Za-z0-9_~-][A-Za-z0-9._~-]*(/messages)?|/v1/messages/batches/[A-Za-z0-9_~-][A-Za-z0-9._~-]*(/(results|cancel))?)$"
+                              route:
+                                cluster: inference_pool_fallback
+                                timeout: 86400s
+                                idle_timeout: 86400s
+                                upgrade_configs:
+                                  - upgrade_type: websocket
+                              # Internal routing, screening, and caller auth headers (pkg/epp/util/request/headers.go).
+                              # EPP removes client values on the scheduled route; this route skips EPP. The
+                              # P/D sidecar connects to the worker addresses they carry, and caller auth
+                              # signatures must not reach model server pods or their logs. Removed here
+                              # rather than before ext_proc because EPP reads x-llm-d-pin-host-port and
+                              # x-llm-d-trusted-caller-auth.
+                              request_headers_to_remove:
+                                - x-llm-d-prefiller-host-port
+                                - x-prefiller-host-port
+                                - x-llm-d-prefiller-data-parallel-rank
+                                - x-llm-d-encoder-hosts-ports
+                                - x-encoder-hosts-ports
+                                - x-data-parallel-host-port
+                                - x-llm-d-kv-cache-prefill-p2p-host-port
+                                - x-llm-d-kv-cache-source-p2p-host-port
+                                - x-llm-d-kv-cache-source-host-port
+                                - x-kv-cache-source-host-port
+                                - x-llm-d-pin-host-port
+                                - x-llm-d-trusted-caller-auth
+                                - x-llm-d-trusted-routing-auth
+                                - x-override-bootstrap-host
+                                - x-override-bootstrap-port
+                                - x-override-bootstrap-room
+                                - x-override-routed-dp-rank
+                                - x-override-disagg-prefill-dp-rank
+                              typed_per_filter_config:
+                                envoy.filters.http.ext_proc:
+                                  "@type": type.googleapis.com/envoy.config.route.v3.FilterConfig
+                                  config: {}
+                            - match:
+                                prefix: "/"
+                              direct_response:
+                                status: 404
+                              typed_per_filter_config:
+                                envoy.filters.http.ext_proc:
+                                  "@type": type.googleapis.com/envoy.extensions.filters.http.ext_proc.v3.ExtProcPerRoute
+                                  disabled: true
+                    http_filters:
+                      - name: envoy.filters.http.ext_proc
+                        typed_config:
+                          "@type": type.googleapis.com/envoy.extensions.filters.http.ext_proc.v3.ExternalProcessor
+                          failure_mode_allow: true
+                          grpc_service:
+                            envoy_grpc:
+                              cluster_name: ext_proc
+                              authority: localhost:9002
+                            timeout: 10s
+                          processing_mode:
+                            request_header_mode: SEND
+                            response_header_mode: SEND
+                            request_body_mode: FULL_DUPLEX_STREAMED
+                            response_body_mode: FULL_DUPLEX_STREAMED
+                            request_trailer_mode: SEND
+                            response_trailer_mode: SEND
+                          message_timeout: 1000s
+                      - name: envoy.filters.http.router
+                        typed_config:
+                          "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+                          suppress_envoy_headers: true
+                    http2_protocol_options:
+                      max_concurrent_streams: 100
+                      initial_stream_window_size: 65536
+                      initial_connection_window_size: 1048576
+                    use_remote_address: true
+                    normalize_path: true
+                    merge_slashes: true
+                    server_header_transformation: PASS_THROUGH
+                    common_http_protocol_options:
+                      headers_with_underscores_action: REJECT_REQUEST
+                    path_with_escaped_slashes_action: UNESCAPE_AND_REDIRECT
+                    access_log:
+                      - name: envoy.access_loggers.file
+                        typed_config:
+                          "@type": type.googleapis.com/envoy.extensions.access_loggers.file.v3.FileAccessLog
+                          path: /dev/stdout
+                          log_format:
+                            omit_empty_values: true
+                            json_format:
+                              bytes_sent: '%BYTES_SENT%'
+                              cluster: '%UPSTREAM_CLUSTER%'
+                              details: '%RESPONSE_CODE_DETAILS%'
+                              duration_ms: '%DURATION%'
+                              flags: '%RESPONSE_FLAGS%'
+                              method: '%REQ(:METHOD)%'
+                              start_time: '%START_TIME%'
+                              status: '%RESPONSE_CODE%'
+                              termination: '%CONNECTION_TERMINATION_DETAILS%'
+                              upstream: '%UPSTREAM_HOST%'
+                              upstream_failure: '%UPSTREAM_TRANSPORT_FAILURE_REASON%'
+      clusters:
+        - name: prometheus_stats
+          type: STATIC
+          connect_timeout: 0.250s
+          load_assignment:
+            cluster_name: prometheus_stats
+            endpoints:
+              - lb_endpoints:
+                  - endpoint:
+                      address:
+                        socket_address:
+                          address: 127.0.0.1
+                          port_value: 19000
+        - name: original_destination_cluster
+          type: ORIGINAL_DST
+          connect_timeout: 1000s
+          lb_policy: CLUSTER_PROVIDED
+          circuit_breakers:
+            thresholds:
+              - max_connections: 40000
+                max_pending_requests: 40000
+                max_requests: 40000
+          # Detects a model server or P/D sidecar that died without closing its connection;
+          # otherwise its streams hang until the route timeout.
+          upstream_connection_options:
+            tcp_keepalive:
+              keepalive_time: 30
+              keepalive_interval: 5
+              keepalive_probes: 3
+          original_dst_lb_config:
+            use_http_header: true
+            http_header_name: x-gateway-destination-endpoint
+        # Model servers behind the headless fallback Service, used only when fail-open
+        # skips EPP. STRICT_DNS resolves every ready pod IP (refreshed every 5s by default).
+        - name: inference_pool_fallback
+          type: STRICT_DNS
+          connect_timeout: 10s
+          lb_policy: LEAST_REQUEST
+          circuit_breakers:
+            thresholds:
+              - max_connections: 40000
+                max_pending_requests: 40000
+                max_requests: 40000
+          # Detects a model server or P/D sidecar that died without closing its connection;
+          # otherwise its streams hang until the route timeout.
+          upstream_connection_options:
+            tcp_keepalive:
+              keepalive_time: 30
+              keepalive_interval: 5
+              keepalive_probes: 3
+          outlier_detection:
+            split_external_local_origin_errors: true
+            consecutive_local_origin_failure: 5
+            base_ejection_time: 30s
+            max_ejection_percent: 50
+          load_assignment:
+            cluster_name: inference_pool_fallback
+            endpoints:
+              - lb_endpoints:
+                  - endpoint:
+                      address:
+                        socket_address:
+                          address: router-epp-model-servers.e2e-namespace.svc.cluster.local
+                          port_value: 8000
+        - name: ext_proc
+          type: STATIC
+          connect_timeout: 86400s
+          lb_policy: LEAST_REQUEST
+          common_lb_config:
+            # Fail-open: once health checks mark every EPP host unhealthy, the cluster has no
+            # host to pick, the ext_proc stream fails before any body chunk is sent, and Envoy
+            # forwards the request with its body through the fallback route. In panic mode
+            # Envoy would keep connecting to an unhealthy host after handing it the body,
+            # and the request would lose its body.
+            healthy_panic_threshold:
+              value: 0
+          circuit_breakers:
+            thresholds:
+              - max_connections: 40000
+                max_pending_requests: 40000
+                max_requests: 40000
+                max_retries: 1024
+          health_checks:
+            # Active gRPC health checking for the ext_proc cluster.
+            - timeout: 2s
+              interval: 5s
+              no_traffic_interval: 1s
+              unhealthy_interval: 5s
+              unhealthy_threshold: 2
+              healthy_threshold: 1
+              reuse_connection: true
+              grpc_health_check:
+                service_name: "envoy.service.ext_proc.v3.ExternalProcessor"
+              # EPP's gRPC health port is plaintext even when ext_proc serves TLS.
+              transport_socket_match_criteria:
+                health: plaintext
+          transport_socket_matches:
+            - name: plaintext-health
+              match:
+                health: plaintext
+              transport_socket:
+                name: envoy.transport_sockets.raw_buffer
+                typed_config:
+                  "@type": type.googleapis.com/envoy.extensions.transport_sockets.raw_buffer.v3.RawBuffer
+          transport_socket:
+            name: "envoy.transport_sockets.tls"
+            typed_config:
+              "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
+              common_tls_context:
+                validation_context:
+          typed_extension_protocol_options:
+            envoy.extensions.upstreams.http.v3.HttpProtocolOptions:
+              "@type": type.googleapis.com/envoy.extensions.upstreams.http.v3.HttpProtocolOptions
+              explicit_http_config:
+                http2_protocol_options:
+                  initial_stream_window_size: 65536
+                  initial_connection_window_size: 1048576
+                  # PING keepalive detects an EPP that died without closing its connection;
+                  # otherwise in-flight streamed responses hang until message_timeout.
+                  # The interval must stay above the EPP's 10s keepalive MinTime, or EPP
+                  # answers with GOAWAY too_many_pings and fails the requests on that connection.
+                  connection_keepalive:
+                    interval: 15s
+                    timeout: 3s
+          load_assignment:
+            cluster_name: ext_proc
+            endpoints:
+              - locality:
+                  region: ext_proc/e2e/0
+                lb_endpoints:
+                  - endpoint:
+                      address:
+                        socket_address:
+                          address: 127.0.0.1
+                          port_value: 9002
+                      health_check_config:
+                        port_value: 9003
+                    load_balancing_weight: 1
+
+---
+# Source: llm-d-router-standalone/templates/epp.yaml
+kind: ClusterRole
+apiVersion: rbac.authorization.k8s.io/v1
+metadata:
+  name: "router-e2e-namespace-epp"
+  labels:
+    app.kubernetes.io/name: router-epp
+    app.kubernetes.io/version: "0.0.0"
+rules:
+- apiGroups:
+    - authentication.k8s.io
+  resources:
+    - tokenreviews
+  verbs:
+    - create
+- apiGroups:
+    - authorization.k8s.io
+  resources:
+    - subjectaccessreviews
+  verbs:
+    - create
+
+---
+# Source: llm-d-router-standalone/templates/epp.yaml
+kind: ClusterRoleBinding
+apiVersion: rbac.authorization.k8s.io/v1
+metadata:
+  name: "router-e2e-namespace-epp"
+subjects:
+- kind: ServiceAccount
+  name: router-epp
+  namespace: e2e-namespace
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: "router-e2e-namespace-epp"
+
+---
+# Source: llm-d-router-standalone/templates/epp.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: router-epp-sa
+  namespace: e2e-namespace
+  labels:
+    app.kubernetes.io/name: router-epp
+    app.kubernetes.io/version: "0.0.0"
+rules:
+- apiGroups: [""]
+  resources: ["pods"]
+  verbs: ["get", "watch", "list"]
+
+---
+# Source: llm-d-router-standalone/templates/epp.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: router-epp-sa
+  namespace: e2e-namespace
+subjects:
+- kind: ServiceAccount
+  name: router-epp
+  namespace: e2e-namespace
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: router-epp-sa
+
+---
+# Source: llm-d-router-standalone/templates/epp.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: router-epp-model-servers
+  namespace: e2e-namespace
+  labels:
+    app.kubernetes.io/name: router-epp
+    app.kubernetes.io/version: "0.0.0"
+spec:
+  clusterIP: None
+  selector:
+    app: sim
+  ports:
+    - name: http
+      port: 8000
+      targetPort: 8000
+      protocol: TCP
+
+---
+# Source: llm-d-router-standalone/templates/epp.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: router-epp
+  namespace: e2e-namespace
+  labels:
+    app.kubernetes.io/name: router-epp
+    app.kubernetes.io/version: "0.0.0"
+    llm-d.ai/model-server-type: "vllm"
+spec:
+  selector:
+    llm-d-router-standalone: router-epp
+  ports:
+    - name: grpc-ext-proc
+      protocol: TCP
+      port: 9002
+      appProtocol: kubernetes.io/h2c
+    - name: http-metrics
+      protocol: TCP
+      port: 9090
+    - name: http
+      port: 8081
+      protocol: TCP
+      targetPort: 8081
+  type: ClusterIP
+
+
+
+---
+# Source: llm-d-router-standalone/templates/epp.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: router-epp
+  namespace: e2e-namespace
+  labels:
+    app.kubernetes.io/name: router-epp
+    app.kubernetes.io/version: "0.0.0"
+    llm-d.ai/igw-mode: llm-d-router-standalone
+spec:
+  replicas: 1
+  strategy:
+    # The current recommended EPP deployment pattern is to have a single active replica. This ensures
+    # optimal performance of the stateful operations such prefix cache aware scorer.
+    # The Recreate strategy the old replica is killed immediately, and allow the new replica(s) to
+    # quickly take over. This is particularly important in the high availability set up with leader
+    # election, as the rolling update strategy would prevent the old leader being killed because
+    # otherwise the maxUnavailable would be 100%.
+    #
+    # With replicas > 1 this also means the Deployment never reports Available=True,
+    # because standby replicas stay NotReady by design. Set router.epp.deploymentStrategy
+    # if that blocks your tooling; see "Multi-replica EPP and Helm --wait" in the chart README.
+    type: Recreate
+  selector:
+    matchLabels:
+      llm-d-router-standalone: router-epp
+  template:
+    metadata:
+      labels:
+        llm-d-router-standalone: router-epp
+        llm-d.ai/igw-mode: llm-d-router-standalone
+      annotations:
+        checksum/config: 6b48eda875865776bcf4899fe6bd7f66f725a8924f12678479ff2aeefb8100fc
+        e2e/port: "9090"
+        e2e/scrape: "true"
+    spec:
+
+      serviceAccountName: router-epp
+      # Conservatively, this timeout should mirror the longest grace period of the pods within the pool
+      terminationGracePeriodSeconds: 130
+      containers:
+        - name: envoy-proxy
+          image: docker.io/envoyproxy/envoy:distroless-v1.40.2
+          imagePullPolicy: IfNotPresent
+          command:
+            - "envoy"
+          args:
+            - "--service-node"
+            - "envoy-proxy"
+            - "--log-level"
+            - "warn"
+            - "--concurrency"
+            - "8"
+            - "--drain-strategy"
+            - "immediate"
+            - "--drain-time-s"
+            - "60"
+            - "-c"
+            - "/etc/envoy/envoy.yaml"
+          env:
+          - name: NS_NAME
+            valueFrom:
+              fieldRef:
+                fieldPath: metadata.namespace
+          - name: POD_NAME
+            valueFrom:
+              fieldRef:
+                fieldPath: metadata.name
+          ports:
+          - containerPort: 8081
+            name: http-8081
+          - containerPort: 19001
+            name: metrics-19001
+          livenessProbe:
+            failureThreshold: 3
+            httpGet:
+              path: /ready
+              port: 19001
+              scheme: HTTP
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            successThreshold: 1
+            terminationGracePeriodSeconds: 10
+            timeoutSeconds: 2
+          readinessProbe:
+            failureThreshold: 1
+            httpGet:
+              path: /ready
+              port: 19001
+              scheme: HTTP
+            periodSeconds: 5
+            successThreshold: 1
+            timeoutSeconds: 1
+          # Give endpoint removal time to propagate before SIGTERM.
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: 5
+          resources:
+            limits:
+              memory: 16Gi
+            requests:
+              cpu: 50m
+              memory: 64Mi
+          volumeMounts:
+            - mountPath: /etc/envoy
+              name: config
+              readOnly: true
+        - name: epp
+          image: e2e/epp-image:placeholder
+          imagePullPolicy: IfNotPresent
+          args:
+              - --endpoint-selector
+              - "app=sim"
+              - --endpoint-target-ports
+              - "8000"
+              - --zap-encoder
+              - "json"
+              - --config-file
+              - "/config/default-plugins.yaml"
+              - --grpc-health-port
+              - "9003"
+              - --health-checking=true
+              # Pass additional flags via the router.epp.flags field in values.yaml.
+              # Render them as --flag=value so boolean values are parsed correctly.
+              - "--allow-experimental-plugins=true"
+              - "--drain-timeout=45s"
+              - "--metrics-endpoint-auth=false"
+              - "--watch-config-file=true"
+              - --tracing=false
+          resources:
+            
+            limits:
+              memory: 16Gi
+            requests:
+              cpu: 50m
+              memory: 128Mi
+          ports:
+            - name: grpc
+              containerPort: 9002
+            - name: grpc-health
+              containerPort: 9003
+            - name: metrics
+              containerPort: 9090
+          # Startup gets its own budget so liveness cannot restart the
+          # container while it is still initializing.
+          startupProbe:
+            grpc:
+              port: 9003
+              service: liveness
+            periodSeconds: 5
+            failureThreshold: 60
+            timeoutSeconds: 5
+          livenessProbe:
+            grpc:
+              port: 9003
+              service: liveness
+            periodSeconds: 10
+          readinessProbe:
+            grpc:
+              port: 9003
+              service: readiness
+            periodSeconds: 2
+          # Give endpoint removal time to propagate before SIGTERM.
+          # Kubelet performs the delay without a shell in the distroless EPP image.
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: 5
+          env:
+            - name: NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            # Without a soft limit the Go GC lets garbage grow to twice the live heap,
+            # which can pass the container limit and get the EPP OOM-killed.
+            - name: GOMEMLIMIT
+              valueFrom:
+                resourceFieldRef:
+                  resource: limits.memory
+                  divisor: "1"
+            
+          volumeMounts:
+            - name: plugins-config-volume
+              mountPath: "/config"
+        
+      volumes:
+        - configMap:
+            items:
+            - key: envoy.yaml
+              path: envoy.yaml
+            name: 'router-envoy'
+          name: config
+        - name: plugins-config-volume
+          configMap:
+            name: router-epp

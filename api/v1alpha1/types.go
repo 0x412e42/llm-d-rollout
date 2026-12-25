@@ -57,7 +57,8 @@ type InferenceCanarySpec struct {
 	// ProgressTimeout bounds waiting for canary pods and for the router to
 	// apply a share. Exceeding it rolls back.
 	// +kubebuilder:default="30m"
-	ProgressTimeout metav1.Duration `json:"progressTimeout,omitempty"`
+	// +optional
+	ProgressTimeout metav1.Duration `json:"progressTimeout,omitzero"`
 
 	// Paused holds the rollout at its current share.
 	Paused bool `json:"paused,omitempty"`
@@ -135,7 +136,8 @@ type WaitFor struct {
 	// +kubebuilder:default=Warm
 	Check string `json:"check,omitempty"`
 	// +kubebuilder:default="15s"
-	Interval metav1.Duration `json:"interval,omitempty"`
+	// +optional
+	Interval metav1.Duration `json:"interval,omitzero"`
 	// Timeout rolls back when the check has not become true.
 	Timeout metav1.Duration `json:"timeout"`
 }
@@ -147,7 +149,8 @@ type Analyze struct {
 	// +kubebuilder:default=Health
 	Check string `json:"check,omitempty"`
 	// +kubebuilder:default="30s"
-	Interval metav1.Duration `json:"interval,omitempty"`
+	// +optional
+	Interval metav1.Duration `json:"interval,omitzero"`
 	// Count is the number of samples. Samples with too little traffic do not count.
 	// +kubebuilder:default=5
 	// +kubebuilder:validation:Minimum=1
@@ -155,48 +158,49 @@ type Analyze struct {
 	// FailureLimit is how many samples may fail.
 	// +kubebuilder:default=1
 	// +kubebuilder:validation:Minimum=0
-	FailureLimit int32 `json:"failureLimit,omitempty"`
+	FailureLimit *int32 `json:"failureLimit,omitempty"`
 }
 
 // Analysis limits are relative to the stable version.
 type Analysis struct {
 	// Window is the range of each metric sample.
 	// +kubebuilder:default="1m"
-	Window metav1.Duration `json:"window,omitempty"`
+	// +optional
+	Window metav1.Duration `json:"window,omitzero"`
 	// MinRequests is needed per version and window for a sample to count.
 	// +kubebuilder:default=20
 	// +kubebuilder:validation:Minimum=1
 	MinRequests int32 `json:"minRequests,omitempty"`
 	// +kubebuilder:default=20
 	// +kubebuilder:validation:Minimum=0
-	MaxITLIncreasePercent int32 `json:"maxITLIncreasePercent,omitempty"`
+	MaxITLIncreasePercent *int32 `json:"maxITLIncreasePercent,omitempty"`
 	// +kubebuilder:default=20
 	// +kubebuilder:validation:Minimum=0
-	MaxTTFTIncreasePercent int32 `json:"maxTTFTIncreasePercent,omitempty"`
+	MaxTTFTIncreasePercent *int32 `json:"maxTTFTIncreasePercent,omitempty"`
 	// MaxErrorRateIncreasePercent is in percentage points.
 	// +kubebuilder:default=5
 	// +kubebuilder:validation:Minimum=0
-	MaxErrorRateIncreasePercent int32 `json:"maxErrorRateIncreasePercent,omitempty"`
+	MaxErrorRateIncreasePercent *int32 `json:"maxErrorRateIncreasePercent,omitempty"`
 	// MaxOverflowPercent bounds canary requests sent away because it was full.
 	// +kubebuilder:default=5
 	// +kubebuilder:validation:Minimum=0
-	MaxOverflowPercent int32 `json:"maxOverflowPercent,omitempty"`
+	MaxOverflowPercent *int32 `json:"maxOverflowPercent,omitempty"`
 	// MaxShareGapPercent bounds the distance, in percentage points, between
 	// the set and the observed canary share.
 	// +kubebuilder:default=10
 	// +kubebuilder:validation:Minimum=0
-	MaxShareGapPercent int32 `json:"maxShareGapPercent,omitempty"`
+	MaxShareGapPercent *int32 `json:"maxShareGapPercent,omitempty"`
 	// WarmUpTolerancePercent is how far, in percentage points, the hit rate
 	// may move over three windows and still count as a plateau.
 	// +kubebuilder:default=5
 	// +kubebuilder:validation:Minimum=0
-	WarmUpTolerancePercent int32 `json:"warmUpTolerancePercent,omitempty"`
+	WarmUpTolerancePercent *int32 `json:"warmUpTolerancePercent,omitempty"`
 }
 
 type Promotion struct {
 	// ScaleDownDelay keeps the replaced version running without traffic.
 	// +kubebuilder:default="5m"
-	ScaleDownDelay metav1.Duration `json:"scaleDownDelay,omitempty"`
+	ScaleDownDelay *metav1.Duration `json:"scaleDownDelay,omitempty"`
 	// KeepHistory is how many replaced Deployments to keep at zero replicas;
 	// older ones are deleted. Unset never deletes.
 	// +kubebuilder:validation:Minimum=0

@@ -91,8 +91,6 @@ func (p *pool) SetShare(_ context.Context, percent int) error {
 	return p.effectErr
 }
 
-func (p *pool) Reset(ctx context.Context) error { return p.SetShare(ctx, 0) }
-
 func (p *pool) VerifyShare(_ context.Context, version string, percent int) (bool, error) {
 	for name, d := range p.deployments {
 		if d.Version == version {

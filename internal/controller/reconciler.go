@@ -3,6 +3,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -104,6 +105,7 @@ func (r *Reconciler) tick(ctx context.Context, canary *v1alpha1.InferenceCanary)
 
 func (r *Reconciler) machine(ctx context.Context, canary *v1alpha1.InferenceCanary) (rollout.Machine, error) {
 	spec := canary.Spec
+	classValues := toClassValues(spec.ClassLabel)
 	router := &epp.Router{
 		Reader:       r.Uncached,
 		Writer:       r.Client,
@@ -111,14 +113,9 @@ func (r *Reconciler) machine(ctx context.Context, canary *v1alpha1.InferenceCana
 		ConfigMap:    types.NamespacedName{Namespace: canary.Namespace, Name: spec.EPP.ConfigMap.Name},
 		Key:          spec.EPP.ConfigMap.Key,
 		ScreenerName: spec.EPP.ScreenerName,
-		Classes: epp.Classes{
-			LabelKey: spec.ClassLabel.Key,
-			Stable:   spec.ClassLabel.Stable,
-			Canary:   spec.ClassLabel.Canary,
-			Old:      spec.ClassLabel.Old,
-			Pending:  spec.ClassLabel.Pending,
-		},
-		Now: r.Now,
+		ClassLabel:   spec.ClassLabel.Key,
+		ClassValues:  classValues,
+		Now:          r.Now,
 	}
 	screener, err := router.Screener(ctx)
 	if err != nil {
@@ -132,7 +129,7 @@ func (r *Reconciler) machine(ctx context.Context, canary *v1alpha1.InferenceCana
 		return rollout.Machine{}, fmt.Errorf("parse screener scope: %w", err)
 	}
 	if scope.Empty() {
-		return rollout.Machine{}, fmt.Errorf("the screener scope selects every pod")
+		return rollout.Machine{}, errors.New("the screener scope selects every pod")
 	}
 	return rollout.Machine{
 		Router:  router,
@@ -143,12 +140,7 @@ func (r *Reconciler) machine(ctx context.Context, canary *v1alpha1.InferenceCana
 			Scope:        scope,
 			VersionLabel: spec.VersionLabel,
 			ClassLabel:   spec.ClassLabel.Key,
-			ClassValues: map[rollout.Class]string{
-				rollout.ClassStable:  spec.ClassLabel.Stable,
-				rollout.ClassCanary:  spec.ClassLabel.Canary,
-				rollout.ClassOld:     spec.ClassLabel.Old,
-				rollout.ClassPending: spec.ClassLabel.Pending,
-			},
+			ClassValues:  classValues,
 		},
 		Now: r.Now,
 	}, nil

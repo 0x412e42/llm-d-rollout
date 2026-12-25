@@ -5,6 +5,7 @@ import (
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 
 	"llm-d-rollout/api/v1alpha1"
 	"llm-d-rollout/internal/rollout"
@@ -14,16 +15,16 @@ func toSpec(in v1alpha1.InferenceCanarySpec) rollout.Spec {
 	spec := rollout.Spec{
 		CanaryDeployment: in.Canary.DeploymentRef.Name,
 		StableReplicas:   int(in.StableReplicas),
-		ScaleDownDelay:   in.Promotion.ScaleDownDelay.Duration,
+		ScaleDownDelay:   ptr.Deref(in.Promotion.ScaleDownDelay, metav1.Duration{}).Duration,
 		ProgressTimeout:  in.ProgressTimeout.Duration,
 		Window:           in.Analysis.Window.Duration,
 		Limits: rollout.Limits{
-			ITLIncreasePercent:       int(in.Analysis.MaxITLIncreasePercent),
-			TTFTIncreasePercent:      int(in.Analysis.MaxTTFTIncreasePercent),
-			ErrorRateIncreasePercent: int(in.Analysis.MaxErrorRateIncreasePercent),
-			OverflowPercent:          int(in.Analysis.MaxOverflowPercent),
-			ShareGapPercent:          int(in.Analysis.MaxShareGapPercent),
-			WarmUpTolerancePercent:   int(in.Analysis.WarmUpTolerancePercent),
+			ITLIncreasePercent:       int(ptr.Deref(in.Analysis.MaxITLIncreasePercent, 0)),
+			TTFTIncreasePercent:      int(ptr.Deref(in.Analysis.MaxTTFTIncreasePercent, 0)),
+			ErrorRateIncreasePercent: int(ptr.Deref(in.Analysis.MaxErrorRateIncreasePercent, 0)),
+			OverflowPercent:          int(ptr.Deref(in.Analysis.MaxOverflowPercent, 0)),
+			ShareGapPercent:          int(ptr.Deref(in.Analysis.MaxShareGapPercent, 0)),
+			WarmUpTolerancePercent:   int(ptr.Deref(in.Analysis.WarmUpTolerancePercent, 0)),
 			MinRequests:              int(in.Analysis.MinRequests),
 		},
 		Paused: in.Paused,
@@ -54,10 +55,19 @@ func toStep(in v1alpha1.Step) rollout.Step {
 			Check:        rollout.Check(in.Analyze.Check),
 			Interval:     in.Analyze.Interval.Duration,
 			Count:        int(in.Analyze.Count),
-			FailureLimit: int(in.Analyze.FailureLimit),
+			FailureLimit: int(ptr.Deref(in.Analyze.FailureLimit, 0)),
 		}}
 	default:
 		return rollout.Step{}
+	}
+}
+
+func toClassValues(in v1alpha1.ClassLabel) map[rollout.Class]string {
+	return map[rollout.Class]string{
+		rollout.ClassStable:  in.Stable,
+		rollout.ClassCanary:  in.Canary,
+		rollout.ClassOld:     in.Old,
+		rollout.ClassPending: in.Pending,
 	}
 }
 

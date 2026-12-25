@@ -14,8 +14,6 @@ type TrafficRouter interface {
 	// VerifyShare reports whether the router has loaded the last written
 	// split and gives version exactly percent of traffic.
 	VerifyShare(ctx context.Context, version string, percent int) (bool, error)
-	// Reset leaves all traffic on the stable class.
-	Reset(ctx context.Context) error
 }
 
 type Metrics interface {
@@ -69,15 +67,13 @@ const (
 	ClassCanary  Class = "canary"
 	ClassOld     Class = "old"
 	ClassPending Class = "pending"
-	// ClassNone is a missing or unrecognized class label.
-	ClassNone Class = ""
+	ClassNone    Class = ""
 )
 
 // Snapshot covers the pods the router's screener observes.
 type Snapshot struct {
 	Deployments map[string]Deployment
-	// Orphans belong to no Deployment.
-	Orphans []Pod
+	Orphans     []Pod
 }
 
 type Deployment struct {
@@ -85,8 +81,7 @@ type Deployment struct {
 	Version  string
 	Replicas int
 	Pods     []Pod
-	// Problem explains why the Deployment cannot take part in a rollout.
-	Problem string
+	Problem  string
 }
 
 type Pod struct {

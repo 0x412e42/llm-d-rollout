@@ -11,6 +11,8 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	"llm-d-rollout/internal/rollout"
 )
 
 const config = `# llm-d-startup-config-revision: abc
@@ -37,7 +39,9 @@ plugins:
             partner: 3
 `
 
-var classes = Classes{LabelKey: "track", Stable: "stable", Canary: "canary", Old: "old", Pending: "pending"}
+var classes = map[rollout.Class]string{
+	rollout.ClassStable: "stable", rollout.ClassCanary: "canary", rollout.ClassOld: "old", rollout.ClassPending: "pending",
+}
 
 type gauges struct {
 	shares map[string]map[string]float64
@@ -61,7 +65,7 @@ func newRouter(t *testing.T, content string) (*Router, client.Client) {
 	}).Build()
 	now := time.Date(2026, 1, 1, 0, 0, 0, 170_000_000, time.UTC)
 	return &Router{
-		Reader: kube, Writer: kube, ConfigMap: name, Key: "config.yaml", Classes: classes,
+		Reader: kube, Writer: kube, ConfigMap: name, Key: "config.yaml", ClassLabel: "track", ClassValues: classes,
 		Now: func() time.Time { return now },
 	}, kube
 }
@@ -112,15 +116,15 @@ func TestSetShareIsIdempotent(t *testing.T) {
 func TestSetShareCreatesAMissingSplit(t *testing.T) {
 	head, _, _ := strings.Cut(config, "        trafficSplit:")
 	router, kube := newRouter(t, head)
-	if err := router.Reset(context.Background()); err != nil {
+	if err := router.SetShare(context.Background(), 0); err != nil {
 		t.Fatal(err)
 	}
 	doc, err := parse(read(t, kube).Data["config.yaml"], "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if doc.setSplit(classes, 0) {
-		t.Errorf("split after Reset = %+v", doc.screener.split)
+	if doc.setSplit("track", classes, 0) {
+		t.Errorf("split = %+v", doc.screener.split)
 	}
 }
 

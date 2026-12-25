@@ -1,0 +1,86 @@
+package integration
+
+import (
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"llm-d-rollout/api/v1alpha1"
+	"llm-d-rollout/test/internal/testkube"
+)
+
+func newCanary() *v1alpha1.InferenceCanary {
+	seconds := func(count int) metav1.Duration { return metav1.Duration{Duration: time.Duration(count) * time.Second} }
+	percent, replicas := int32(20), int32(1)
+	return &v1alpha1.InferenceCanary{
+		ObjectMeta: metav1.ObjectMeta{Name: testkube.CanaryName},
+		Spec: v1alpha1.InferenceCanarySpec{
+			EPP:            v1alpha1.EPPReference{ConfigMap: v1alpha1.ConfigMapKey{Name: "router-epp"}},
+			VersionLabel:   "revision",
+			Canary:         v1alpha1.CanaryReference{DeploymentRef: v1alpha1.DeploymentReference{Name: "v1"}},
+			StableReplicas: 2,
+			Steps: []v1alpha1.Step{
+				{SetWeight: &percent, CanaryReplicas: &replicas},
+				{WaitFor: &v1alpha1.WaitFor{Interval: seconds(1), Timeout: seconds(60)}},
+				{Analyze: &v1alpha1.Analyze{Check: "Latency", Interval: seconds(1), Count: 3}},
+			},
+			Analysis:  v1alpha1.Analysis{Window: seconds(1)},
+			Promotion: v1alpha1.Promotion{ScaleDownDelay: new(seconds(5))},
+		},
+	}
+}
+
+func startRollout(p *pool) {
+	p.T.Helper()
+	p.Create(newCanary())
+	p.WaitForPhase(20*time.Second, "Stable")
+	p.StartRollout("v2")
+}
+
+func TestPromotionSurvivesAKilledController(t *testing.T) {
+	t.Parallel()
+	p := newPool(t, "promotion")
+	c := startController(t, p)
+	startRollout(p)
+
+	p.WaitForPhase(time.Minute, "ScalingUp", "Switching", "Draining")
+	c.kill()
+	p.AssertReplicas(map[string]int32{"v1": 2})
+	c.start()
+
+	p.WaitForStatus(time.Minute, func(s v1alpha1.InferenceCanaryStatus) bool {
+		return s.Phase == "Stable" && s.Stable.Version == "2"
+	})
+	p.AssertReplicas(map[string]int32{"v1": 0, "v2": 2})
+	p.WaitForEvent("Promoted")
+}
+
+func TestSlowCanaryIsRolledBack(t *testing.T) {
+	t.Parallel()
+	p := newPool(t, "rollback")
+	p.setCanaryITL(0.05)
+	startController(t, p)
+	startRollout(p)
+
+	p.WaitForPhase(time.Minute, "RolledBack")
+	p.AssertReplicas(map[string]int32{"v1": 2, "v2": 0})
+	p.WaitForEvent("AnalysisFailed")
+}
+
+func TestPodsOutsideTheRolloutStayPending(t *testing.T) {
+	t.Parallel()
+	p := newPool(t, "strays")
+	p.Create(&corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "stray", Labels: map[string]string{"app": "sim", "role": "worker", "revision": "stray"}},
+		Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "sim", Image: "sim"}}},
+	})
+	startController(t, p)
+	p.Create(newCanary())
+
+	p.WaitForStatus(20*time.Second, func(s v1alpha1.InferenceCanaryStatus) bool { return s.UnlabeledPods == 1 })
+	if track := testkube.Get(p.Namespace, "stray", &corev1.Pod{}).Labels["track"]; track != "pending" {
+		t.Errorf("track = %q, want pending", track)
+	}
+}

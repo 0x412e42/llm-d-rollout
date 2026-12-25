@@ -46,7 +46,6 @@ spec:
       containers:
         - name: prometheus
           image: prom/prometheus:v3.17.0
-          imagePullPolicy: Never
           args: [--config.file=/etc/prometheus/prometheus.yml, --storage.tsdb.path=/prometheus]
           ports: [{containerPort: 9090}]
           readinessProbe: {httpGet: {path: /-/ready, port: 9090}, periodSeconds: 2}

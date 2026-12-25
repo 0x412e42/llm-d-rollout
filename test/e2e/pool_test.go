@@ -1,0 +1,187 @@
+//go:build e2e
+
+package e2e
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/prometheus/common/expfmt"
+	"github.com/prometheus/common/model"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	eventsv1 "k8s.io/api/events/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"llm-d-rollout/test/internal/testkube"
+)
+
+// pool is a namespace with its own Endpoint Picker, simulators, and controller.
+type pool struct {
+	testkube.Namespace
+	load *load
+}
+
+func newPool(t *testing.T, namespace string) *pool {
+	t.Helper()
+	p := &pool{Namespace: testkube.NewNamespace(t, kube, namespace)}
+	t.Cleanup(p.dumpOnFailure)
+
+	p.CreateFromFile("../../config/rbac/rbac.yaml")
+	p.CreateFromFile("../../config/manager/manager.yaml", "inference-canary:dev", controllerImage)
+	p.CreateFromFile("testdata/router.yaml", "e2e-namespace", namespace, "e2e/epp-image:placeholder", eppImage)
+	p.CreateFromFile("testdata/sim.yaml", "VERSION", "v1", "REPLICAS", "2")
+	p.CreateFromFile("testdata/sim.yaml", "VERSION", "v2", "REPLICAS", "0")
+	p.CreateFromFile("testdata/stray.yaml")
+	p.CreateFromFile("testdata/canary.yaml")
+	for _, name := range []string{"sim-v1", "router-epp", "inference-canary"} {
+		p.waitForDeployment(name)
+	}
+	p.WaitForPhase(time.Minute, "Stable")
+
+	p.load = startLoad(t, p.proxyURL("services", "router-epp:8081", "/v1/chat/completions"))
+	testkube.WaitFor(t, time.Minute, func() error {
+		if served := p.load.served("v1"); served < 500 {
+			return fmt.Errorf("version v1 served %d requests, errors: %v", served, p.load.failures())
+		}
+		return nil
+	})
+	return p
+}
+
+func (p *pool) waitForDeployment(name string) {
+	p.T.Helper()
+	testkube.WaitFor(p.T, 2*time.Minute, func() error {
+		deployment := testkube.Get(p.Namespace, name, &appsv1.Deployment{})
+		if deployment.Status.AvailableReplicas == *deployment.Spec.Replicas {
+			return nil
+		}
+		return fmt.Errorf("deployment %s: %d of %d pods available", name, deployment.Status.AvailableReplicas, *deployment.Spec.Replicas)
+	})
+}
+
+func (p *pool) pods(labels client.MatchingLabels) []corev1.Pod {
+	p.T.Helper()
+	var pods corev1.PodList
+	if err := kube.List(p.T.Context(), &pods, client.InNamespace(p.Name), labels); err != nil {
+		p.T.Fatal(err)
+	}
+	return pods.Items
+}
+
+func (p *pool) killController() {
+	p.T.Helper()
+	for _, pod := range p.pods(client.MatchingLabels{"app.kubernetes.io/name": "inference-canary"}) {
+		if err := kube.Delete(p.T.Context(), &pod, client.GracePeriodSeconds(0)); err != nil {
+			p.T.Fatal(err)
+		}
+	}
+}
+
+func (p *pool) reconfigureSimulators(version, config string) {
+	p.T.Helper()
+	for _, pod := range p.pods(client.MatchingLabels{"revision": version}) {
+		url := p.proxyURL("pods", pod.Name+":8000", "/admin/config")
+		response, err := apiServer.Post(url, "application/json", strings.NewReader(config))
+		if err != nil {
+			p.T.Fatal(err)
+		}
+		response.Body.Close()
+		if response.StatusCode != http.StatusOK {
+			p.T.Fatalf("reconfigure %s: %s", pod.Name, response.Status)
+		}
+	}
+}
+
+func (p *pool) proxyURL(resource, name, path string) string {
+	return fmt.Sprintf("%s/api/v1/namespaces/%s/%s/%s/proxy%s", apiURL, p.Name, resource, name, path)
+}
+
+// assertStrayUnused also checks that the counter works, because a pod that
+// never served a request does not export it.
+func (p *pool) assertStrayUnused(servingVersion string) {
+	p.T.Helper()
+	if p.servedBy(servingVersion) == 0 {
+		p.T.Errorf("pods of version %s served no requests", servingVersion)
+	}
+	if served := p.servedBy("stray"); served != 0 {
+		p.T.Errorf("the pod outside the rollout served %v requests", served)
+	}
+}
+
+func (p *pool) servedBy(version string) float64 {
+	p.T.Helper()
+	pods := p.pods(client.MatchingLabels{"revision": version})
+	if len(pods) == 0 {
+		p.T.Fatalf("version %s has no pods", version)
+	}
+	var served float64
+	for _, pod := range pods {
+		served += p.requestsServed(pod.Name)
+	}
+	return served
+}
+
+func (p *pool) requestsServed(pod string) float64 {
+	p.T.Helper()
+	content, err := get(p.proxyURL("pods", pod+":8000", "/metrics"))
+	if err != nil {
+		p.T.Fatal(err)
+	}
+	parser := expfmt.NewTextParser(model.UTF8Validation)
+	families, err := parser.TextToMetricFamilies(strings.NewReader(content))
+	if err != nil {
+		p.T.Fatal(err)
+	}
+	var served float64
+	for _, metric := range families["vllm:request_success_total"].GetMetric() {
+		served += metric.GetCounter().GetValue()
+	}
+	return served
+}
+
+func (p *pool) dumpOnFailure() {
+	if !p.T.Failed() {
+		return
+	}
+	// The test context is already canceled.
+	ctx := context.Background()
+	var events eventsv1.EventList
+	if err := kube.List(ctx, &events, client.InNamespace(p.Name)); err != nil {
+		p.T.Log(err)
+	}
+	for _, event := range events.Items {
+		p.T.Logf("%s %s/%s %s: %s", event.EventTime.Format(time.TimeOnly), event.Regarding.Kind, event.Regarding.Name, event.Reason, event.Note)
+	}
+	var pods corev1.PodList
+	if err := kube.List(ctx, &pods, client.InNamespace(p.Name)); err != nil {
+		p.T.Log(err)
+	}
+	for _, pod := range pods.Items {
+		for _, container := range pod.Spec.Containers {
+			logs, err := get(fmt.Sprintf("%s/api/v1/namespaces/%s/pods/%s/log?container=%s&tailLines=20", apiURL, p.Name, pod.Name, container.Name))
+			p.T.Logf("--- %s/%s (%s) %v\n%s", pod.Name, container.Name, pod.Status.Phase, err, logs)
+		}
+	}
+}
+
+func get(url string) (string, error) {
+	response, err := apiServer.Get(url)
+	if err != nil {
+		return "", err
+	}
+	defer response.Body.Close()
+	content, err := io.ReadAll(response.Body)
+	if err != nil {
+		return "", err
+	}
+	if response.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("get %s: %s", url, response.Status)
+	}
+	return string(content), nil
+}

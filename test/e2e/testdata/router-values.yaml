@@ -6,7 +6,7 @@ router:
     targetPorts: [{number: 8000}]
   inferencePool: {create: false}
   epp:
-    image: {registry: ghcr.io/llm-d, repository: llm-d-router-endpoint-picker, tag: dev, pullPolicy: Never}
+    image: {registry: e2e, repository: epp-image, tag: placeholder, pullPolicy: IfNotPresent}
     podAnnotations: {e2e/scrape: "true", e2e/port: "9090"}
     resources: {requests: {cpu: 50m, memory: 128Mi}}
     flags:

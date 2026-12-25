@@ -9,6 +9,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"llm-d-rollout/internal/rollout"
 )
 
 // SplitUpdatedAnnotation is written in the same update as the split, so the
@@ -33,7 +35,8 @@ type Router struct {
 	ConfigMap    types.NamespacedName
 	Key          string
 	ScreenerName string
-	Classes      Classes
+	ClassLabel   string
+	ClassValues  map[rollout.Class]string
 	Now          func() time.Time
 }
 
@@ -45,16 +48,12 @@ func (r *Router) Screener(ctx context.Context) (Screener, error) {
 	return doc.screener, nil
 }
 
-func (r *Router) Reset(ctx context.Context) error {
-	return r.SetShare(ctx, 0)
-}
-
 func (r *Router) SetShare(ctx context.Context, percent int) error {
 	configMap, doc, err := r.load(ctx)
 	if err != nil {
 		return err
 	}
-	if !doc.setSplit(r.Classes, percent) {
+	if !doc.setSplit(r.ClassLabel, r.ClassValues, percent) {
 		return nil
 	}
 	content, err := doc.render()

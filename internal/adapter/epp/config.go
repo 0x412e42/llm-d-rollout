@@ -10,20 +10,14 @@ import (
 	"strconv"
 
 	"go.yaml.in/yaml/v3"
+
+	"llm-d-rollout/internal/rollout"
 )
 
 const (
 	screenerType         = "disaggregatedset-rollout-screener"
 	defaultRevisionLabel = "disaggregatedset.x-k8s.io/revision"
 )
-
-type Classes struct {
-	LabelKey string
-	Canary   string
-	Stable   string
-	Old      string
-	Pending  string
-}
 
 // Screener is the part of the screener's parameters a rollout depends on.
 type Screener struct {
@@ -87,12 +81,8 @@ func parse(content, screenerName string) (*document, error) {
 	if gating.RevisionLabelKey == "" {
 		gating.RevisionLabelKey = defaultRevisionLabel
 	}
-	name := screenerType
-	if node := child(plugin, "name"); node != nil && node.Value != "" {
-		name = node.Value
-	}
 	doc.screener = Screener{
-		Name:          name,
+		Name:          nameOf(plugin),
 		Scope:         params.Scope.LabelSelector,
 		RevisionLabel: gating.RevisionLabelKey,
 		split:         gating.TrafficSplit,
@@ -108,11 +98,11 @@ func findScreener(root *yaml.Node, name string) (*yaml.Node, error) {
 	}
 	var found []*yaml.Node
 	for _, plugin := range plugins.Content {
-		pluginType, pluginName := child(plugin, "type"), child(plugin, "name")
+		pluginType := child(plugin, "type")
 		if pluginType == nil || pluginType.Value != screenerType {
 			continue
 		}
-		if name == "" || name == screenerType && pluginName == nil || pluginName != nil && pluginName.Value == name {
+		if name == "" || name == nameOf(plugin) {
 			found = append(found, plugin)
 		}
 	}
@@ -122,20 +112,29 @@ func findScreener(root *yaml.Node, name string) (*yaml.Node, error) {
 	return found[0], nil
 }
 
+func nameOf(screener *yaml.Node) string {
+	if name := child(screener, "name"); name != nil && name.Value != "" {
+		return name.Value
+	}
+	return screenerType
+}
+
 // setSplit edits only the classes a rollout owns and reports whether anything
 // changed. Stable stays unlisted: a listed stable class would not take over
 // the share of a canary that has no Ready pod.
-func (d *document) setSplit(classes Classes, canaryPercent int) bool {
-	want := map[string]int{classes.Canary: canaryPercent, classes.Old: 0, classes.Pending: 0}
+func (d *document) setSplit(labelKey string, classes map[rollout.Class]string, canaryPercent int) bool {
+	canary, old, pending := classes[rollout.ClassCanary], classes[rollout.ClassOld], classes[rollout.ClassPending]
+	stable := classes[rollout.ClassStable]
+	want := map[string]int{canary: canaryPercent, old: 0, pending: 0}
 	split := d.screener.split
-	if split.LabelKey == classes.LabelKey && matches(split.Percent, want, classes.Stable) {
+	if split.LabelKey == labelKey && matches(split.Percent, want, stable) {
 		return false
 	}
 	node := ensureMap(d.screener.gating, "trafficSplit")
-	setScalar(node, "labelKey", "!!str", classes.LabelKey)
+	setScalar(node, "labelKey", "!!str", labelKey)
 	percent := ensureMap(node, "percent")
-	remove(percent, classes.Stable)
-	for _, class := range []string{classes.Canary, classes.Old, classes.Pending} {
+	remove(percent, stable)
+	for _, class := range []string{canary, old, pending} {
 		setScalar(percent, class, "!!int", strconv.Itoa(want[class]))
 	}
 	return true
