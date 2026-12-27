@@ -34,6 +34,10 @@ func (t *tick) progress(ctx context.Context) error {
 func (t *tick) enterStep(index int) {
 	t.state.Step = index
 	t.state.StepStartedAt = t.now
+	t.resetSamples()
+}
+
+func (t *tick) resetSamples() {
 	t.state.LastSampleAt = time.Time{}
 	t.state.Samples = 0
 	t.state.Failures = 0
@@ -85,31 +89,45 @@ func (t *tick) warmUp(ctx context.Context, step WarmUp) error {
 		return nil
 	}
 	// Earlier windows would include the plateau of the previous share.
-	next := t.nextSample(t.state.AckedAt.Add(WarmUpWindows*t.spec.Window), step.Interval)
+	next := t.nextSample(t.state.AckedAt.Add(t.spec.plateauTime()), step.Interval)
 	if t.now.Before(next) {
 		t.waitUntil(earlier(next, deadline), "the canary cache to warm up")
 		return nil
 	}
 	canary := t.snapshot.Deployments[t.state.Canary.Deployment]
-	samples, err := t.Metrics.Warm(ctx, canary.subject(), t.spec.Window, WarmUpWindows)
+	hitRate, settled, err := t.settledHitRate(ctx, canary.subject())
 	if err != nil {
-		return fmt.Errorf("read canary hit rate: %w", err)
+		return err
 	}
 	t.state.LastSampleAt = t.now
-	if !plateaued(samples, t.spec.Limits) {
+	if !settled {
 		t.waitUntil(earlier(t.now.Add(step.Interval), deadline), "the canary cache to warm up")
 		return nil
 	}
 	t.state.WarmedAt = t.now
 	t.enterStep(t.state.Step + 1)
-	t.decide("CanaryWarm", fmt.Sprintf("the canary hit rate settled at %.1f%%", 100*samples[len(samples)-1].HitRate))
+	t.decide("CanaryWarm", fmt.Sprintf("the canary hit rate settled at %.1f%%", 100*hitRate))
 	return nil
+}
+
+func (t *tick) settledHitRate(ctx context.Context, subject Subject) (hitRate float64, settled bool, err error) {
+	samples, err := t.Metrics.Warm(ctx, subject, t.spec.Window, WarmUpWindows)
+	if err != nil {
+		return 0, false, fmt.Errorf("read hit rate of version %s: %w", subject.Version, err)
+	}
+	if !plateaued(samples, t.spec.Limits) {
+		return 0, false, nil
+	}
+	return samples[len(samples)-1].HitRate, true, nil
 }
 
 func (t *tick) analyze(ctx context.Context, step Analyze) error {
 	comparableSince := t.state.AckedAt
 	if step.Check == CheckLatency {
 		comparableSince = t.state.WarmedAt
+	}
+	if t.state.StableSince.After(comparableSince) {
+		comparableSince = t.state.StableSince
 	}
 	next := t.nextSample(comparableSince.Add(t.spec.Window), step.Interval)
 	if t.now.Before(next) {

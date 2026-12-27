@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-// WarmUpWindows is how many consecutive windows of canary hit rate must agree
+// WarmUpWindows is how many consecutive windows of cache hit rate must agree
 // before the cache counts as warm.
 const WarmUpWindows = 3
 
@@ -29,10 +29,12 @@ type Spec struct {
 	// KeepHistory limits the retired Deployments kept; nil never deletes one.
 	KeepHistory     *int
 	ProgressTimeout time.Duration
-	Window          time.Duration
-	Limits          Limits
-	Paused          bool
-	Abort           bool
+	// DisruptionTimeout bounds waiting for cold stable pods to warm up.
+	DisruptionTimeout time.Duration
+	Window            time.Duration
+	Limits            Limits
+	Paused            bool
+	Abort             bool
 }
 
 // Step has exactly one field set.
@@ -79,6 +81,9 @@ func (s Spec) Validate() error {
 	if s.Window <= 0 {
 		return errors.New("analysis.window must be positive")
 	}
+	if s.DisruptionTimeout <= s.plateauTime() {
+		return fmt.Errorf("stableDisruption.timeout must exceed %s, the time needed to observe a plateau", s.plateauTime())
+	}
 	weight, weighted, warm := 0, false, false
 	for i, step := range s.Steps {
 		switch {
@@ -91,8 +96,8 @@ func (s Spec) Validate() error {
 			if !weighted || weight == 0 {
 				return fmt.Errorf("steps[%d]: waitFor needs an earlier setWeight above 0", i)
 			}
-			if step.WarmUp.Timeout <= WarmUpWindows*s.Window {
-				return fmt.Errorf("steps[%d]: waitFor.timeout must exceed %s, the time needed to observe a plateau", i, WarmUpWindows*s.Window)
+			if step.WarmUp.Timeout <= s.plateauTime() {
+				return fmt.Errorf("steps[%d]: waitFor.timeout must exceed %s, the time needed to observe a plateau", i, s.plateauTime())
 			}
 			warm = true
 		case step.Analyze != nil:
@@ -113,6 +118,10 @@ func (s Spec) Validate() error {
 		}
 	}
 	return nil
+}
+
+func (s Spec) plateauTime() time.Duration {
+	return WarmUpWindows * s.Window
 }
 
 func (s Spec) stepsHash() string {

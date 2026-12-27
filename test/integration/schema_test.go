@@ -20,6 +20,9 @@ func TestSchemaFillsDefaults(t *testing.T) {
 	if spec.ClassLabel != want {
 		t.Errorf("classLabel = %+v, want %+v", spec.ClassLabel, want)
 	}
+	if timeout := spec.StableDisruption.Timeout; timeout.Hours() != 24 {
+		t.Errorf("stableDisruption.timeout = %s, want 24h", timeout.Duration)
+	}
 	if spec.Analysis.MinRequests != 20 || spec.ProgressTimeout.Minutes() != 30 {
 		t.Errorf("minRequests = %d, progressTimeout = %s; want 20 and 30m", spec.Analysis.MinRequests, spec.ProgressTimeout.Duration)
 	}

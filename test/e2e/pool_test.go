@@ -57,7 +57,7 @@ func (p *pool) installController() {
 	tag := strings.LastIndex(controllerImage, ":")
 	testkube.Helm(p.T, "install", testkube.Release, testkube.Chart, "--kubeconfig="+kubeconfigPath, "--namespace="+p.Name,
 		"--set=image.repository="+controllerImage[:tag], "--set=image.tag="+controllerImage[tag+1:],
-		"--set=eppConfigMaps={router-epp}", "--set=prometheusURL=http://prometheus.monitoring.svc:9090")
+		"--set=protectDeployments=true", "--set=eppConfigMaps={router-epp}", "--set=prometheusURL=http://prometheus.monitoring.svc:9090")
 }
 
 func (p *pool) waitForDeployment(name string) {

@@ -19,7 +19,7 @@ type TrafficRouter interface {
 type Metrics interface {
 	Compare(ctx context.Context, stable, canary Subject, window time.Duration) (Comparison, error)
 	// Warm returns the cache hit rate over consecutive windows, oldest first.
-	Warm(ctx context.Context, canary Subject, window time.Duration, windows int) ([]CacheSample, error)
+	Warm(ctx context.Context, subject Subject, window time.Duration, windows int) ([]CacheSample, error)
 }
 
 type Workload interface {
@@ -30,6 +30,8 @@ type Workload interface {
 	Label(ctx context.Context, pod string, class Class) error
 	// Delete ignores a Deployment that does not exist.
 	Delete(ctx context.Context, deployment string) error
+	// Protect ignores a Deployment that does not exist.
+	Protect(ctx context.Context, deployment string, protection Protection) error
 }
 
 type Subject struct {
@@ -85,9 +87,22 @@ type Deployment struct {
 }
 
 type Pod struct {
-	Name  string
-	Class Class
-	Ready bool
+	Name     string
+	Class    Class
+	Ready    bool
+	Instance Instance
+}
+
+// Instance identifies one life of a pod's cache.
+type Instance struct {
+	PodUID   string
+	Restarts int32
+}
+
+// Protection is what the cluster should refuse to do to a Deployment.
+type Protection struct {
+	Deletion       bool
+	TemplateChange bool
 }
 
 func (d Deployment) ready(class Class) int {
@@ -102,6 +117,16 @@ func (d Deployment) ready(class Class) int {
 
 func (d Deployment) revision() Revision {
 	return Revision{Deployment: d.Name, Version: d.Version}
+}
+
+func (d Deployment) readyInstances() []Instance {
+	var instances []Instance
+	for _, pod := range d.Pods {
+		if pod.Ready {
+			instances = append(instances, pod.Instance)
+		}
+	}
+	return instances
 }
 
 func (d Deployment) subject() Subject {

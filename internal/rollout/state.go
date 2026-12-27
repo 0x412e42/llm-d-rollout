@@ -31,6 +31,11 @@ func (p Phase) abortable() bool {
 	return p == PhasePreparing || p == PhaseProgressing || p == PhaseScalingUp
 }
 
+// Active reports whether a rollout or a rollback is in progress.
+func (p Phase) Active() bool {
+	return p != PhaseInitializing && p != PhaseStable && p != PhaseRolledBack
+}
+
 // needsValidSpec is false for the phases that must finish even if the spec is
 // broken by a later edit.
 func (p Phase) needsValidSpec() bool {
@@ -73,6 +78,15 @@ type State struct {
 	Failures      int
 	Inconclusive  int
 	ObservedShare *float64
+
+	// StableInstances are the stable pods known so far; any other one starts
+	// with a cold cache.
+	StableInstances []Instance
+	// StableSince is when the stable pods last changed or became warm.
+	StableSince time.Time
+	// DisruptedAt is when the current hold for cold stable pods began.
+	DisruptedAt time.Time
+	ColdPods    []string
 
 	Reason string
 }

@@ -63,8 +63,11 @@ func (t *tick) run(ctx context.Context) error {
 	if err := t.enforce(ctx); err != nil {
 		return err
 	}
-	if t.holdWhilePaused() {
-		return nil
+	if err := t.protect(ctx); err != nil {
+		return err
+	}
+	if held, err := t.hold(ctx); held || err != nil {
+		return err
 	}
 	switch t.state.Phase {
 	case PhasePreparing:
@@ -106,6 +109,21 @@ func (t *tick) applyShare(ctx context.Context) error {
 		return fmt.Errorf("set canary share to %d%%: %w", t.state.AppliedPercent, err)
 	}
 	return nil
+}
+
+func (t *tick) protect(ctx context.Context) error {
+	for name := range t.snapshot.Deployments {
+		if err := t.Workload.Protect(ctx, name, t.protectionOf(name)); err != nil {
+			return fmt.Errorf("protect Deployment %s: %w", name, err)
+		}
+	}
+	return nil
+}
+
+func (t *tick) protectionOf(deployment string) Protection {
+	stable := t.state.Stable.is(deployment)
+	involved := stable || t.state.Canary.is(deployment) || t.state.Previous.is(deployment)
+	return Protection{Deletion: stable, TemplateChange: involved && t.state.Phase.Active()}
 }
 
 func (t *tick) labelPods(ctx context.Context) error {
@@ -227,12 +245,12 @@ func (t *tick) idle(ctx context.Context) error {
 	case t.spec.Abort:
 		t.out.Message = "abort is set; clear it to start the rollout"
 	default:
-		t.start(canary.revision())
+		t.start(stable, canary.revision())
 	}
 	return nil
 }
 
-func (t *tick) start(canary Revision) {
+func (t *tick) start(stable Deployment, canary Revision) {
 	history := slices.DeleteFunc(t.state.History, func(r Revision) bool { return r.Deployment == canary.Deployment })
 	t.state = State{
 		Phase:         PhasePreparing,
@@ -241,6 +259,9 @@ func (t *tick) start(canary Revision) {
 		History:       history,
 		StepsHash:     t.spec.stepsHash(),
 		StepStartedAt: t.now,
+
+		StableInstances: stable.readyInstances(),
+		StableSince:     t.now,
 	}
 	t.decide("RolloutStarted", fmt.Sprintf("rolling out version %s over %s", canary.Version, t.state.Stable.Version))
 }
@@ -280,6 +301,8 @@ func (t *tick) rollBack(reason, message string) {
 	t.state.Phase = PhaseRollingBack
 	t.state.AppliedPercent = 0
 	t.state.PausedAt = time.Time{}
+	t.state.DisruptedAt = time.Time{}
+	t.state.ColdPods = nil
 	t.state.Reason = message
 	t.warn(reason, fmt.Sprintf("rolling back version %s: %s", t.state.Canary.Version, message))
 	t.out.RequeueAfter = immediately
@@ -304,22 +327,37 @@ func (t *tick) finishRollback(ctx context.Context) error {
 	return nil
 }
 
-func (t *tick) holdWhilePaused() bool {
+func (t *tick) hold(ctx context.Context) (bool, error) {
 	if t.spec.Paused && t.state.Phase.pausable() {
-		if t.state.PausedAt.IsZero() {
-			t.state.PausedAt = t.now
-			t.decide("Paused", "the rollout is paused")
-		}
-		t.out.Message = "paused"
-		t.out.RequeueAfter = idleInterval
-		return true
+		t.pause()
+		return true, nil
 	}
 	if !t.state.PausedAt.IsZero() {
-		t.state.StepStartedAt = t.state.StepStartedAt.Add(t.now.Sub(t.state.PausedAt))
-		t.state.PausedAt = time.Time{}
-		t.decide("Resumed", "the rollout continues")
+		t.resume()
 	}
-	return false
+	if !t.state.Phase.abortable() {
+		return false, nil
+	}
+	return t.holdWhileDisrupted(ctx)
+}
+
+func (t *tick) pause() {
+	if t.state.PausedAt.IsZero() {
+		t.state.PausedAt = t.now
+		t.decide("Paused", "the rollout is paused")
+	}
+	t.out.Message = "paused"
+	t.out.RequeueAfter = idleInterval
+}
+
+func (t *tick) resume() {
+	paused := t.now.Sub(t.state.PausedAt)
+	t.state.StepStartedAt = t.state.StepStartedAt.Add(paused)
+	if !t.state.DisruptedAt.IsZero() {
+		t.state.DisruptedAt = t.state.DisruptedAt.Add(paused)
+	}
+	t.state.PausedAt = time.Time{}
+	t.decide("Resumed", "the rollout continues")
 }
 
 func (t *tick) waitForProgress(target string) {

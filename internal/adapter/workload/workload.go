@@ -4,14 +4,24 @@ package workload
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"llm-d-rollout/internal/rollout"
+)
+
+const (
+	defaultContainerAnnotation = "kubectl.kubernetes.io/default-container"
+
+	protectAnnotation = "rollout.llm-d.ai/protect"
+	protectDeletion   = "deletion"
+	protectTemplate   = "template"
 )
 
 type Deployments struct {
@@ -60,7 +70,7 @@ func (d Deployments) Snapshot(ctx context.Context) (rollout.Snapshot, error) {
 }
 
 func (d Deployments) assign(snapshot *rollout.Snapshot, selectors map[string]labels.Selector, pod *corev1.Pod) {
-	observed := rollout.Pod{Name: pod.Name, Class: d.classOf(pod), Ready: isReady(pod)}
+	observed := rollout.Pod{Name: pod.Name, Class: d.classOf(pod), Ready: isReady(pod), Instance: instance(pod)}
 	for name, selector := range selectors {
 		deployment := snapshot.Deployments[name]
 		if selector.Matches(labels.Set(pod.Labels)) && pod.Labels[d.VersionLabel] == deployment.Version {
@@ -100,17 +110,10 @@ func (d Deployments) classOf(pod *corev1.Pod) rollout.Class {
 }
 
 func (d Deployments) Scale(ctx context.Context, name string, count int) error {
-	deployment := &appsv1.Deployment{}
-	if err := d.Client.Get(ctx, client.ObjectKey{Namespace: d.Namespace, Name: name}, deployment); err != nil {
-		return client.IgnoreNotFound(err)
-	}
-	if replicas(deployment) == count {
-		return nil
-	}
-	original := deployment.DeepCopy()
-	desired := int32(count)
-	deployment.Spec.Replicas = &desired
-	return client.IgnoreNotFound(d.Client.Patch(ctx, deployment, client.MergeFrom(original)))
+	return d.patch(ctx, name, func(deployment *appsv1.Deployment) {
+		desired := int32(count)
+		deployment.Spec.Replicas = &desired
+	})
 }
 
 func (d Deployments) Label(ctx context.Context, name string, class rollout.Class) error {
@@ -125,11 +128,67 @@ func (d Deployments) Delete(ctx context.Context, name string) error {
 	return client.IgnoreNotFound(d.Client.Delete(ctx, deployment, client.PropagationPolicy(metav1.DeletePropagationBackground)))
 }
 
+func (d Deployments) Protect(ctx context.Context, name string, protection rollout.Protection) error {
+	return d.patch(ctx, name, func(deployment *appsv1.Deployment) {
+		if value := protectValue(protection); value != "" {
+			metav1.SetMetaDataAnnotation(&deployment.ObjectMeta, protectAnnotation, value)
+		} else {
+			delete(deployment.Annotations, protectAnnotation)
+		}
+	})
+}
+
+func (d Deployments) patch(ctx context.Context, name string, change func(*appsv1.Deployment)) error {
+	deployment := &appsv1.Deployment{}
+	if err := d.Client.Get(ctx, client.ObjectKey{Namespace: d.Namespace, Name: name}, deployment); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	original := deployment.DeepCopy()
+	change(deployment)
+	if equality.Semantic.DeepEqual(original, deployment) {
+		return nil
+	}
+	return client.IgnoreNotFound(d.Client.Patch(ctx, deployment, client.MergeFrom(original)))
+}
+
+func protectValue(protection rollout.Protection) string {
+	var values []string
+	if protection.Deletion {
+		values = append(values, protectDeletion)
+	}
+	if protection.TemplateChange {
+		values = append(values, protectTemplate)
+	}
+	return strings.Join(values, ",")
+}
+
 func replicas(deployment *appsv1.Deployment) int {
 	if deployment.Spec.Replicas == nil {
 		return 1
 	}
 	return int(*deployment.Spec.Replicas)
+}
+
+// instance ignores sidecars, because their restarts leave the model server's
+// cache intact.
+func instance(pod *corev1.Pod) rollout.Instance {
+	main := mainContainer(pod)
+	for _, status := range pod.Status.ContainerStatuses {
+		if status.Name == main {
+			return rollout.Instance{PodUID: string(pod.UID), Restarts: status.RestartCount}
+		}
+	}
+	return rollout.Instance{PodUID: string(pod.UID)}
+}
+
+func mainContainer(pod *corev1.Pod) string {
+	if name := pod.Annotations[defaultContainerAnnotation]; name != "" {
+		return name
+	}
+	if len(pod.Spec.Containers) == 0 {
+		return ""
+	}
+	return pod.Spec.Containers[0].Name
 }
 
 func isReady(pod *corev1.Pod) bool {

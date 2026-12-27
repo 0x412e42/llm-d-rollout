@@ -60,12 +60,25 @@ type InferenceCanarySpec struct {
 	// +optional
 	ProgressTimeout metav1.Duration `json:"progressTimeout,omitzero"`
 
+	// +kubebuilder:default={}
+	StableDisruption StableDisruption `json:"stableDisruption,omitempty"`
+
 	// Paused holds the rollout at its current share.
 	Paused bool `json:"paused,omitempty"`
 
 	// Abort rolls back until traffic has switched to the new version; after
 	// that it only keeps the next rollout from starting.
 	Abort bool `json:"abort,omitempty"`
+}
+
+// StableDisruption covers stable pods that start or restart during a rollout.
+// The rollout holds until their cache is warm.
+type StableDisruption struct {
+	// Timeout rolls back when the pods have not warmed up. The default covers
+	// a day's quiet hours.
+	// +kubebuilder:default="24h"
+	// +optional
+	Timeout metav1.Duration `json:"timeout,omitzero"`
 }
 
 type EPPReference struct {
@@ -244,11 +257,25 @@ type InferenceCanaryStatus struct {
 	SwitchedAt          *metav1.Time `json:"switchedAt,omitempty"`
 	PausedAt            *metav1.Time `json:"pausedAt,omitempty"`
 
+	// StableInstances are the stable pods known so far. Any other one is cold
+	// and holds the rollout.
+	StableInstances []PodInstance `json:"stableInstances,omitempty"`
+	// StableSince is when the stable pods last changed or became warm.
+	StableSince *metav1.Time `json:"stableSince,omitempty"`
+	// DisruptedAt is when the rollout began to wait for ColdPods.
+	DisruptedAt *metav1.Time `json:"disruptedAt,omitempty"`
+	ColdPods    []string     `json:"coldPods,omitempty"`
+
 	Samples SampleStatus `json:"samples,omitempty"`
 
 	// +listType=map
 	// +listMapKey=type
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
+}
+
+type PodInstance struct {
+	PodUID string `json:"podUID"`
+	Restarts int32 `json:"restarts"`
 }
 
 // SampleStatus covers the current step.

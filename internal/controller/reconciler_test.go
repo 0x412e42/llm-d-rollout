@@ -81,14 +81,15 @@ func scalingUpCanary() *v1alpha1.InferenceCanary {
 	return &v1alpha1.InferenceCanary{
 		ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: key.Name},
 		Spec: v1alpha1.InferenceCanarySpec{
-			EPP:             v1alpha1.EPPReference{ConfigMap: v1alpha1.ConfigMapKey{Name: "epp", Key: "config"}},
-			VersionLabel:    "revision",
-			ClassLabel:      v1alpha1.ClassLabel{Key: "track", Stable: "stable", Canary: "canary", Old: "old", Pending: "pending"},
-			Canary:          v1alpha1.CanaryReference{DeploymentRef: v1alpha1.DeploymentReference{Name: "v2"}},
-			StableReplicas:  1,
-			Steps:           []v1alpha1.Step{{SetWeight: &percent, CanaryReplicas: &replicas}},
-			Analysis:        v1alpha1.Analysis{Window: metav1.Duration{Duration: time.Minute}},
-			ProgressTimeout: metav1.Duration{Duration: time.Hour},
+			EPP:              v1alpha1.EPPReference{ConfigMap: v1alpha1.ConfigMapKey{Name: "epp", Key: "config"}},
+			VersionLabel:     "revision",
+			ClassLabel:       v1alpha1.ClassLabel{Key: "track", Stable: "stable", Canary: "canary", Old: "old", Pending: "pending"},
+			Canary:           v1alpha1.CanaryReference{DeploymentRef: v1alpha1.DeploymentReference{Name: "v2"}},
+			StableReplicas:   1,
+			Steps:            []v1alpha1.Step{{SetWeight: &percent, CanaryReplicas: &replicas}},
+			Analysis:         v1alpha1.Analysis{Window: metav1.Duration{Duration: time.Minute}},
+			ProgressTimeout:  metav1.Duration{Duration: time.Hour},
+			StableDisruption: v1alpha1.StableDisruption{Timeout: metav1.Duration{Duration: time.Hour}},
 		},
 		Status: v1alpha1.InferenceCanaryStatus{
 			Phase:          string(rollout.PhaseScalingUp),
@@ -150,6 +151,7 @@ func TestStatusRoundTripKeepsState(t *testing.T) {
 		Rejected: &rollout.Revision{Deployment: "d", Version: "4"}, History: []rollout.Revision{{Deployment: "e", Version: "5"}},
 		Step: 1, StepsHash: "h", StepStartedAt: at, AppliedPercent: 10, AckedAt: at, WarmedAt: at, SwitchedAt: at, PausedAt: at,
 		LastSampleAt: at, Samples: 3, Failures: 2, Inconclusive: 1, ObservedShare: &share, Reason: "r",
+		StableInstances: []rollout.Instance{{PodUID: "u", Restarts: 1}}, StableSince: at, DisruptedAt: at, ColdPods: []string{"p"},
 	}
 	value := reflect.ValueOf(want)
 	for i := range value.NumField() {

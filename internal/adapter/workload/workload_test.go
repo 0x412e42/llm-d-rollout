@@ -70,6 +70,55 @@ func TestSnapshotAssignsPodsByVersion(t *testing.T) {
 	}
 }
 
+func TestInstanceCountsRestartsOfTheMainContainer(t *testing.T) {
+	tests := map[string]struct {
+		change func(*corev1.Pod)
+		want   int32
+	}{
+		"first_container":   {func(*corev1.Pod) {}, 1},
+		"default_container": {func(p *corev1.Pod) { p.Annotations = map[string]string{defaultContainerAnnotation: "second"} }, 2},
+		"no_status_yet":     {func(p *corev1.Pod) { p.Status.ContainerStatuses = nil }, 0},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			p := pod("a", "1", "stable")
+			p.UID = "uid"
+			p.Spec.Containers = []corev1.Container{{Name: "first"}, {Name: "second"}}
+			p.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "second", RestartCount: 2}, {Name: "first", RestartCount: 1}}
+			test.change(p)
+			if got, want := instance(p), (rollout.Instance{PodUID: "uid", Restarts: test.want}); got != want {
+				t.Errorf("instance() = %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
+func TestProtectMarksTheDeployment(t *testing.T) {
+	ctx := context.Background()
+	d := adapter(deployment("v1", "1", nil))
+	steps := []struct {
+		protection rollout.Protection
+		want       string
+	}{
+		{rollout.Protection{Deletion: true}, "deletion"},
+		{rollout.Protection{Deletion: true, TemplateChange: true}, "deletion,template"},
+		{rollout.Protection{TemplateChange: true}, "template"},
+		{rollout.Protection{}, ""},
+	}
+	for _, step := range steps {
+		if err := d.Protect(ctx, "v1", step.protection); err != nil {
+			t.Fatal(err)
+		}
+		marked := &appsv1.Deployment{}
+		if err := d.Client.Get(ctx, client.ObjectKey{Namespace: "ns", Name: "v1"}, marked); err != nil {
+			t.Fatal(err)
+		}
+		if got, exists := marked.Annotations[protectAnnotation]; got != step.want || exists != (step.want != "") {
+			t.Errorf("%+v: annotation = %q, want %q", step.protection, got, step.want)
+		}
+	}
+}
+
 func TestUnsafeTemplatesAreReported(t *testing.T) {
 	tests := map[string]func(*appsv1.Deployment){
 		"no_version":        func(d *appsv1.Deployment) { delete(d.Spec.Template.Labels, "revision") },
@@ -112,7 +161,7 @@ func TestLabelAndScale(t *testing.T) {
 	if *scaled.Spec.Replicas != 4 {
 		t.Errorf("replicas = %d, want 4", *scaled.Spec.Replicas)
 	}
-	for _, err := range []error{d.Label(ctx, "gone", rollout.ClassOld), d.Scale(ctx, "gone", 0), d.Delete(ctx, "gone")} {
+	for _, err := range []error{d.Label(ctx, "gone", rollout.ClassOld), d.Scale(ctx, "gone", 0), d.Delete(ctx, "gone"), d.Protect(ctx, "gone", rollout.Protection{Deletion: true})} {
 		if err != nil {
 			t.Errorf("missing object: %v", err)
 		}

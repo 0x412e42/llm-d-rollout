@@ -26,7 +26,8 @@ type controller struct {
 func startController(t *testing.T, p *pool) *controller {
 	t.Helper()
 	p.CreateAll(testkube.Helm(t, "template", testkube.Release, testkube.Chart, "--namespace="+p.Name,
-		"--show-only=templates/rbac.yaml", "--set=eppConfigMaps={router-epp},prometheusURL="+p.metrics.URL))
+		"--show-only=templates/rbac.yaml", "--show-only=templates/protection.yaml",
+		"--set=protectDeployments=true,eppConfigMaps={router-epp},prometheusURL="+p.metrics.URL))
 	user, err := addUser("system:serviceaccount:" + p.Name + ":" + testkube.Release)
 	if err != nil {
 		t.Fatal(err)

@@ -6,6 +6,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"llm-d-rollout/api/v1alpha1"
 	"llm-d-rollout/test/internal/testkube"
@@ -32,27 +33,32 @@ func newCanary() *v1alpha1.InferenceCanary {
 	}
 }
 
-func startRollout(p *pool) {
+func startRollout(p *pool, canary *v1alpha1.InferenceCanary) {
 	p.T.Helper()
-	p.Create(newCanary())
+	p.Create(canary)
 	p.WaitForPhase(20*time.Second, "Stable")
 	p.StartRollout("v2")
+}
+
+func waitForPromotion(p *pool) {
+	p.T.Helper()
+	p.WaitForStatus(time.Minute, func(s v1alpha1.InferenceCanaryStatus) bool {
+		return s.Phase == "Stable" && s.Stable.Version == "2"
+	})
 }
 
 func TestPromotionSurvivesAKilledController(t *testing.T) {
 	t.Parallel()
 	p := newPool(t, "promotion")
 	c := startController(t, p)
-	startRollout(p)
+	startRollout(p, newCanary())
 
 	p.WaitForPhase(time.Minute, "ScalingUp", "Switching", "Draining")
 	c.kill()
 	p.AssertReplicas(map[string]int32{"v1": 2})
 	c.start()
 
-	p.WaitForStatus(time.Minute, func(s v1alpha1.InferenceCanaryStatus) bool {
-		return s.Phase == "Stable" && s.Stable.Version == "2"
-	})
+	waitForPromotion(p)
 	p.AssertReplicas(map[string]int32{"v1": 0, "v2": 2})
 	p.WaitForEvent("Promoted")
 }
@@ -62,11 +68,29 @@ func TestSlowCanaryIsRolledBack(t *testing.T) {
 	p := newPool(t, "rollback")
 	p.setCanaryITL(0.05)
 	startController(t, p)
-	startRollout(p)
+	startRollout(p, newCanary())
 
 	p.WaitForPhase(time.Minute, "RolledBack")
 	p.AssertReplicas(map[string]int32{"v1": 2, "v2": 0})
 	p.WaitForEvent("AnalysisFailed")
+}
+
+func TestReplacedStablePodHoldsTheRollout(t *testing.T) {
+	t.Parallel()
+	p := newPool(t, "disruption")
+	startController(t, p)
+	canary := newCanary()
+	canary.Spec.Steps[2].Analyze.Count = 5
+	startRollout(p, canary)
+
+	p.WaitForPhase(20*time.Second, "Progressing")
+	if err := admin.DeleteAllOf(t.Context(), &corev1.Pod{}, client.InNamespace(p.Name),
+		client.MatchingLabels{"revision": "1"}, client.GracePeriodSeconds(0)); err != nil {
+		t.Fatal(err)
+	}
+	p.WaitForEvent("StableDisrupted")
+	p.WaitForEvent("StableWarm")
+	waitForPromotion(p)
 }
 
 func TestPodsOutsideTheRolloutStayPending(t *testing.T) {

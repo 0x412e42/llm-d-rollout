@@ -34,14 +34,17 @@ type pool struct {
 	neverWarm    bool
 	compared     []int
 	deleted      []string
+	protected    map[string]Protection
+	coldSince    map[string]time.Time
 	effectErr    error
 }
 
 func newPool(t *testing.T) *pool {
-	p := &pool{t: t, now: start, routerUp: true, canaryITL: 0.01, requests: 100, deployments: map[string]*Deployment{
-		"v1": {Name: "v1", Version: "1", Replicas: 3},
-		"v2": {Name: "v2", Version: "2"},
-	}}
+	p := &pool{t: t, now: start, routerUp: true, canaryITL: 0.01, requests: 100,
+		protected: map[string]Protection{}, coldSince: map[string]time.Time{}, deployments: map[string]*Deployment{
+			"v1": {Name: "v1", Version: "1", Replicas: 3},
+			"v2": {Name: "v2", Version: "2"},
+		}}
 	p.settle()
 	return p
 }
@@ -53,7 +56,8 @@ func (p *pool) settle() {
 	for _, d := range p.deployments {
 		for len(d.Pods) < d.Replicas {
 			p.nextPod++
-			d.Pods = append(d.Pods, Pod{Name: fmt.Sprintf("%s-%d", d.Name, p.nextPod), Class: ClassPending, Ready: true})
+			name := fmt.Sprintf("%s-%d", d.Name, p.nextPod)
+			d.Pods = append(d.Pods, Pod{Name: name, Class: ClassPending, Ready: true, Instance: Instance{PodUID: name}})
 		}
 		d.Pods = d.Pods[:d.Replicas]
 	}
@@ -137,6 +141,27 @@ func (p *pool) Delete(_ context.Context, name string) error {
 	return p.effectErr
 }
 
+func (p *pool) Protect(_ context.Context, name string, protection Protection) error {
+	p.protected[name] = protection
+	return p.effectErr
+}
+
+func (p *pool) classOf(name string) Class {
+	for _, d := range p.deployments {
+		for _, pod := range d.Pods {
+			if pod.Name == name {
+				return pod.Class
+			}
+		}
+	}
+	return ClassNone
+}
+
+func (p *pool) restart(pod *Pod) {
+	pod.Instance.Restarts++
+	p.coldSince[pod.Name] = p.now
+}
+
 func (p *pool) Compare(context.Context, Subject, Subject, time.Duration) (Comparison, error) {
 	if p.loaded != p.written {
 		p.t.Error("analysis ran before the router loaded the share")
@@ -153,10 +178,23 @@ func (p *pool) Compare(context.Context, Subject, Subject, time.Duration) (Compar
 	}, nil
 }
 
-func (p *pool) Warm(_ context.Context, _ Subject, window time.Duration, windows int) ([]CacheSample, error) {
+func (p *pool) Warm(_ context.Context, subject Subject, window time.Duration, windows int) ([]CacheSample, error) {
+	coldSince := p.writtenAt
+	if p.classOf(subject.Pods[0]) == ClassStable {
+		coldSince = time.Time{}
+		for _, pod := range subject.Pods {
+			since, cold := p.coldSince[pod]
+			if !cold {
+				p.t.Errorf("the hit rate of %s, which never restarted, is taken into account", pod)
+			}
+			if since.After(coldSince) {
+				coldSince = since
+			}
+		}
+	}
 	samples := make([]CacheSample, windows)
 	for i := range samples {
-		age := p.now.Add(-time.Duration(windows-1-i) * window).Sub(p.writtenAt)
+		age := p.now.Add(-time.Duration(windows-1-i) * window).Sub(coldSince)
 		rate := 0.8 * min(1, max(0, float64(age)/float64(warmUpTime)))
 		if p.neverWarm {
 			rate = float64(i%2) * 0.5
@@ -179,9 +217,10 @@ func testSpec() Spec {
 			{WarmUp: &WarmUp{Interval: 15 * time.Second, Timeout: 15 * time.Minute}},
 			{Analyze: &Analyze{Check: CheckLatency, Interval: 30 * time.Second, Count: 3}},
 		},
-		ScaleDownDelay:  5 * time.Minute,
-		ProgressTimeout: 10 * time.Minute,
-		Window:          time.Minute,
+		ScaleDownDelay:    5 * time.Minute,
+		ProgressTimeout:   10 * time.Minute,
+		DisruptionTimeout: 6 * time.Hour,
+		Window:            time.Minute,
 		Limits: Limits{
 			ITLIncreasePercent: 20, TTFTIncreasePercent: 20, ErrorRateIncreasePercent: 5,
 			OverflowPercent: 5, ShareGapPercent: 10, WarmUpTolerancePercent: 5, MinRequests: 20,
@@ -401,6 +440,151 @@ func TestPauseHoldsTheStepAndItsTimeout(t *testing.T) {
 	}
 	r.spec.Paused = false
 	r.until(promoted)
+}
+
+func TestColdStablePodsHoldTheRolloutUntilWarm(t *testing.T) {
+	tests := map[string]func(*pool){
+		"pod_restarted": func(p *pool) { p.restart(&p.deployments["v1"].Pods[0]) },
+		"pod_replaced": func(p *pool) {
+			p.deployments["v1"].Pods = p.deployments["v1"].Pods[1:]
+			p.settle()
+			p.coldSince[p.deployments["v1"].Pods[2].Name] = p.now
+		},
+	}
+	for name, disrupt := range tests {
+		t.Run(name, func(t *testing.T) {
+			r := &run{pool: newPool(t), spec: testSpec()}
+			r.until(func(s State) bool { return s.Step == 3 && s.Samples == 1 })
+			disruptedAt := r.pool.now
+			disrupt(r.pool)
+			r.until(func(State) bool { return slices.Contains(r.events, "StableWarm") })
+			warmAt := r.pool.now
+			if held := warmAt.Sub(disruptedAt); held < warmUpTime {
+				t.Errorf("held for %s, but warming up takes %s", held, warmUpTime)
+			}
+			if r.state.Step != 3 || r.state.Samples != 0 || !r.state.DisruptedAt.IsZero() {
+				t.Errorf("state after the hold = %+v, want step 3 without samples", r.state)
+			}
+			r.until(func(s State) bool { return s.Samples == 1 })
+			if sampled := r.state.LastSampleAt.Sub(warmAt); sampled < r.spec.Window {
+				t.Errorf("first sample %s after the hold covers the cold cache", sampled)
+			}
+			r.until(promoted)
+			if n := countOf(r.events, "StableDisrupted"); n != 1 {
+				t.Errorf("StableDisrupted reported %d times, want once", n)
+			}
+		})
+	}
+}
+
+func TestAnotherRestartExtendsTheHold(t *testing.T) {
+	r := &run{pool: newPool(t), spec: testSpec()}
+	r.until(func(s State) bool { return s.Step == 3 })
+	r.pool.restart(&r.pool.deployments["v1"].Pods[0])
+	r.until(func(s State) bool { return !s.DisruptedAt.IsZero() })
+	first := r.state.DisruptedAt
+	r.pool.now = r.pool.now.Add(warmUpTime)
+	r.pool.restart(&r.pool.deployments["v1"].Pods[1])
+	second := r.pool.now
+	r.until(func(s State) bool { return len(s.ColdPods) == 2 })
+	if !r.state.DisruptedAt.Equal(first) {
+		t.Error("another restart must not extend the timeout")
+	}
+	r.until(func(State) bool { return slices.Contains(r.events, "StableWarm") })
+	if held := r.pool.now.Sub(second); held < warmUpTime {
+		t.Errorf("held for %s after the second restart, want at least %s", held, warmUpTime)
+	}
+}
+
+func TestColdStablePodsRollBackAfterTheTimeout(t *testing.T) {
+	r := &run{pool: newPool(t), spec: testSpec()}
+	r.until(func(s State) bool { return s.Step == 3 })
+	r.pool.requests = 1
+	r.pool.restart(&r.pool.deployments["v1"].Pods[0])
+	disruptedAt := r.pool.now
+	r.until(inPhase(PhaseRolledBack))
+	if !slices.Contains(r.events, "StableDisruptionTimeout") {
+		t.Errorf("events = %v, want StableDisruptionTimeout", r.events)
+	}
+	if held := r.pool.now.Sub(disruptedAt); held < r.spec.DisruptionTimeout {
+		t.Errorf("rolled back after %s, want %s", held, r.spec.DisruptionTimeout)
+	}
+}
+
+func TestPauseStopsTheDisruptionTimeout(t *testing.T) {
+	r := &run{pool: newPool(t), spec: testSpec()}
+	r.until(func(s State) bool { return s.Step == 3 })
+	r.pool.restart(&r.pool.deployments["v1"].Pods[0])
+	r.until(func(s State) bool { return !s.DisruptedAt.IsZero() })
+	r.spec.Paused = true
+	r.until(func(s State) bool { return !s.PausedAt.IsZero() })
+	r.pool.now = r.pool.now.Add(2 * r.spec.DisruptionTimeout)
+	r.spec.Paused = false
+	r.until(promoted)
+}
+
+func TestRestartWhilePausedHoldsAfterResuming(t *testing.T) {
+	r := &run{pool: newPool(t), spec: testSpec()}
+	r.until(func(s State) bool { return s.Step == 2 })
+	r.spec.Paused = true
+	r.until(func(s State) bool { return !s.PausedAt.IsZero() })
+	r.pool.restart(&r.pool.deployments["v1"].Pods[0])
+	r.spec.Paused = false
+	r.until(func(s State) bool { return s.PausedAt.IsZero() })
+	if r.state.DisruptedAt.IsZero() {
+		t.Error("the rollout continued with a cold stable pod")
+	}
+	r.until(promoted)
+}
+
+func TestPodThatWasNotReadyAtTheStartIsCold(t *testing.T) {
+	r := &run{pool: newPool(t), spec: testSpec()}
+	pod := &r.pool.deployments["v1"].Pods[0]
+	pod.Ready = false
+	r.until(inPhase(PhasePreparing))
+	pod.Ready = true
+	r.pool.coldSince[pod.Name] = r.pool.now
+	r.until(func(s State) bool { return slices.Equal(s.ColdPods, []string{pod.Name}) })
+	r.until(promoted)
+}
+
+func TestFewerStablePodsAreNoDisruption(t *testing.T) {
+	r := &run{pool: newPool(t), spec: testSpec()}
+	r.until(func(s State) bool { return s.Step == 3 })
+	r.pool.deployments["v1"].Replicas = 2
+	r.until(promoted)
+	if slices.Contains(r.events, "StableDisrupted") {
+		t.Error("a removed pod counts as a cold one")
+	}
+}
+
+func TestProtectionFollowsTheRollout(t *testing.T) {
+	r := &run{pool: newPool(t), spec: testSpec()}
+	assert := func(v1, v2 Protection) {
+		t.Helper()
+		r.tick()
+		if r.pool.protected["v1"] != v1 || r.pool.protected["v2"] != v2 {
+			t.Errorf("phase %s: protected = %+v, want v1 %+v and v2 %+v", r.state.Phase, r.pool.protected, v1, v2)
+		}
+	}
+	r.until(inPhase(PhaseStable))
+	assert(Protection{Deletion: true}, Protection{})
+	r.until(inPhase(PhaseProgressing))
+	assert(Protection{Deletion: true, TemplateChange: true}, Protection{TemplateChange: true})
+	r.until(inPhase(PhaseDraining))
+	assert(Protection{TemplateChange: true}, Protection{Deletion: true, TemplateChange: true})
+	r.until(promoted)
+	assert(Protection{}, Protection{Deletion: true})
+}
+
+func countOf(events []string, reason string) int {
+	count := 0
+	for _, event := range events {
+		if event == reason {
+			count++
+		}
+	}
+	return count
 }
 
 func TestChangedStepsRestart(t *testing.T) {

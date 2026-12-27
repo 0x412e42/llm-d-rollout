@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"slices"
 	"strconv"
 	"time"
 
@@ -13,11 +14,12 @@ import (
 
 func toSpec(in v1alpha1.InferenceCanarySpec) rollout.Spec {
 	spec := rollout.Spec{
-		CanaryDeployment: in.Canary.DeploymentRef.Name,
-		StableReplicas:   int(in.StableReplicas),
-		ScaleDownDelay:   ptr.Deref(in.Promotion.ScaleDownDelay, metav1.Duration{}).Duration,
-		ProgressTimeout:  in.ProgressTimeout.Duration,
-		Window:           in.Analysis.Window.Duration,
+		CanaryDeployment:  in.Canary.DeploymentRef.Name,
+		StableReplicas:    int(in.StableReplicas),
+		ScaleDownDelay:    ptr.Deref(in.Promotion.ScaleDownDelay, metav1.Duration{}).Duration,
+		ProgressTimeout:   in.ProgressTimeout.Duration,
+		DisruptionTimeout: in.StableDisruption.Timeout.Duration,
+		Window:            in.Analysis.Window.Duration,
 		Limits: rollout.Limits{
 			ITLIncreasePercent:       int(ptr.Deref(in.Analysis.MaxITLIncreasePercent, 0)),
 			TTFTIncreasePercent:      int(ptr.Deref(in.Analysis.MaxTTFTIncreasePercent, 0)),
@@ -91,6 +93,13 @@ func toState(in v1alpha1.InferenceCanaryStatus) rollout.State {
 		Failures:       int(in.Samples.Failed),
 		Inconclusive:   int(in.Samples.Inconclusive),
 		Reason:         in.Reason,
+
+		StableSince: toTime(in.StableSince),
+		DisruptedAt: toTime(in.DisruptedAt),
+		ColdPods:    slices.Clone(in.ColdPods),
+	}
+	for _, instance := range in.StableInstances {
+		state.StableInstances = append(state.StableInstances, rollout.Instance(instance))
 	}
 	for _, revision := range in.History {
 		state.History = append(state.History, rollout.Revision(revision))
@@ -122,6 +131,13 @@ func applyState(state rollout.State, out *v1alpha1.InferenceCanaryStatus) {
 		Inconclusive: int32(state.Inconclusive),
 	}
 	out.Reason = state.Reason
+	out.StableSince = fromTime(state.StableSince)
+	out.DisruptedAt = fromTime(state.DisruptedAt)
+	out.ColdPods = slices.Clone(state.ColdPods)
+	out.StableInstances = nil
+	for _, instance := range state.StableInstances {
+		out.StableInstances = append(out.StableInstances, v1alpha1.PodInstance(instance))
+	}
 	out.ObservedShare = ""
 	if state.ObservedShare != nil {
 		out.ObservedShare = strconv.FormatFloat(*state.ObservedShare, 'f', 3, 64)

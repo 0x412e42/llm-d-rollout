@@ -166,7 +166,6 @@ func (r *Reconciler) persist(ctx context.Context, canary *v1alpha1.InferenceCana
 
 func setConditions(canary *v1alpha1.InferenceCanary, outcome rollout.Outcome, tickErr error) {
 	phase := outcome.State.Phase
-	active := phase != rollout.PhaseInitializing && phase != rollout.PhaseStable && phase != rollout.PhaseRolledBack
 	reason := string(phase)
 	if reason == "" {
 		reason = "Initializing"
@@ -180,11 +179,13 @@ func setConditions(canary *v1alpha1.InferenceCanary, outcome rollout.Outcome, ti
 			Type: kind, Status: value, Reason: reason, Message: message, ObservedGeneration: canary.Generation,
 		})
 	}
-	set(conditionProgressing, active, reason, canary.Status.Message)
+	set(conditionProgressing, phase.Active(), reason, canary.Status.Message)
 
 	switch {
 	case !outcome.State.PausedAt.IsZero():
 		set(conditionPaused, true, "Requested", "spec.paused is set")
+	case !outcome.State.DisruptedAt.IsZero():
+		set(conditionPaused, true, "StableDisrupted", canary.Status.Message)
 	case outcome.State.Inconclusive > 0:
 		set(conditionPaused, true, "InsufficientData", "the share is held until both versions get enough requests")
 	default:

@@ -1,0 +1,52 @@
+{{- if .Values.protectDeployments }}
+{{- $name := printf "%s-%s" .Release.Namespace (include "llm-d-rollout.name" .) }}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "llm-d-rollout.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [apps]
+        apiVersions: [v1]
+        resources: [deployments]
+        operations: [UPDATE, DELETE]
+  # The controller sets the annotation, see internal/adapter/workload.
+  matchConditions:
+    - name: protected
+      expression: >-
+        has(oldObject.metadata.annotations) &&
+        'rollout.llm-d.ai/protect' in oldObject.metadata.annotations
+  variables:
+    - name: protect
+      expression: oldObject.metadata.annotations['rollout.llm-d.ai/protect'].split(',')
+  validations:
+    # A namespace could otherwise never finish terminating.
+    - expression: >-
+        request.operation != 'DELETE' ||
+        !('deletion' in variables.protect) ||
+        has(namespaceObject.metadata.deletionTimestamp)
+      message: this Deployment is the stable version of an InferenceCanary and serves its traffic
+    - expression: >-
+        request.operation != 'UPDATE' ||
+        !('template' in variables.protect) ||
+        object.spec.template == oldObject.spec.template
+      message: this Deployment is part of a running rollout; set spec.abort on the InferenceCanary before changing the pod template
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "llm-d-rollout.labels" . | nindent 4 }}
+spec:
+  policyName: {{ $name }}
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: {{ .Release.Namespace }}
+{{- end }}

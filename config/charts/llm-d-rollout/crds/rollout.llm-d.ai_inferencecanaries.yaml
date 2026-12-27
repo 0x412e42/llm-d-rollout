@@ -220,6 +220,19 @@ spec:
                       without traffic.
                     type: string
                 type: object
+              stableDisruption:
+                default: {}
+                description: |-
+                  StableDisruption covers stable pods that start or restart during a rollout.
+                  The rollout holds until their cache is warm.
+                properties:
+                  timeout:
+                    default: 24h
+                    description: |-
+                      Timeout rolls back when the pods have not warmed up. The default covers
+                      a day's quiet hours.
+                    type: string
+                type: object
               stableReplicas:
                 description: StableReplicas is the size of a promoted version.
                 format: int32
@@ -325,6 +338,10 @@ spec:
                 - deployment
                 - version
                 type: object
+              coldPods:
+                items:
+                  type: string
+                type: array
               conditions:
                 items:
                   description: Condition contains details for one aspect of the current
@@ -387,6 +404,10 @@ spec:
               currentStep:
                 format: int32
                 type: integer
+              disruptedAt:
+                description: DisruptedAt is when the rollout began to wait for ColdPods.
+                format: date-time
+                type: string
               history:
                 items:
                   properties:
@@ -468,6 +489,28 @@ spec:
                 - deployment
                 - version
                 type: object
+              stableInstances:
+                description: |-
+                  StableInstances are the stable pods known so far. Any other one is cold
+                  and holds the rollout.
+                items:
+                  properties:
+                    podUID:
+                      type: string
+                    restarts:
+                      description: Restarts counts those of the main container.
+                      format: int32
+                      type: integer
+                  required:
+                  - podUID
+                  - restarts
+                  type: object
+                type: array
+              stableSince:
+                description: StableSince is when the stable pods last changed or became
+                  warm.
+                format: date-time
+                type: string
               stepStartedAt:
                 format: date-time
                 type: string

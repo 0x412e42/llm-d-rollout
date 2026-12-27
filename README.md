@@ -33,6 +33,9 @@ kubectl -n <namespace> apply -f config/samples/inferencecanary.yaml
   ConfigMaps.
 - `promotion.keepHistory` needs `pruneHistory: true`, which allows deleting
   replaced Deployments.
+- For production clusters, set `protectDeployments: true`. It is off by default,
+  because it creates a cluster-scoped `ValidatingAdmissionPolicy`, which needs
+  Kubernetes 1.30 and the permission to install it. See [Protection](#protection).
 - Helm installs the CRD once and never updates it. When it changes, run
   `kubectl apply --server-side --force-conflicts -f config/charts/llm-d-rollout/crds`.
 
@@ -56,9 +59,31 @@ Each reconcile carries out the effects of the phase in `status`, then records at
 most one decision. The next reconcile acts on it, so a restart at any point
 repeats idempotent work and continues.
 
+A cold stable cache makes the canary look better than it is. If a stable pod
+starts, or its main container restarts, before `Switching`, the rollout holds
+with the `Paused` condition reason `StableDisrupted`. It continues by itself once
+the hit rate of those pods plateaus, and repeats the samples of the current step.
+If that takes longer than `stableDisruption.timeout`, 24h by default, it rolls
+back. `spec.paused` stops this timeout too, and has none of its own.
+
 The stable class is never listed in `percent`. A listed stable class would not
 take back the share of a canary that has no Ready pod, and those requests would
 get `503`.
+
+### Protection
+
+The controller marks Deployments with the annotation `rollout.llm-d.ai/protect`.
+With `protectDeployments: true`, the API server enforces the marks:
+
+| Mark | Set on | Rejected |
+|---|---|---|
+| `deletion` | the stable Deployment, always | deleting it |
+| `template` | the Deployments of a running rollout | changing the pod template, including `kubectl rollout restart` |
+
+Scaling, and deleting the namespace, stay allowed. To change a template during a
+rollout, set `spec.abort: true` first. The marks stay when the InferenceCanary is
+deleted or the controller is gone; remove them by hand with
+`kubectl annotate deployment <name> rollout.llm-d.ai/protect-`.
 
 ### Signals
 
@@ -88,7 +113,12 @@ holds its share until there is enough traffic.
 - `abort` has no effect after `Switching`. To go back, set `deploymentRef` to
   the previous Deployment.
 - Deleting the InferenceCanary leaves the split, labels, and replicas as they are.
-- An HPA on the canary or on the previous Deployment conflicts with scaling.
+- An HPA on the canary or on the previous Deployment conflicts with scaling. An
+  HPA on stable holds the rollout each time it adds a pod, until that pod is warm.
+- A restarted stable pod counts as warm only after `minRequests` in each of three
+  windows. With less traffic per pod the hold ends in a rollback.
+- The main container is the one named by `kubectl.kubernetes.io/default-container`,
+  or else the first.
 
 ## Develop
 

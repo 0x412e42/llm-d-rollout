@@ -5,6 +5,7 @@ imagePullSecrets:
 prometheusURL: http://prometheus.monitoring.svc:9090
 eppConfigMaps: [router-epp, other-epp]
 pruneHistory: true
+protectDeployments: true
 replicas: 2
 podLabels: {example.com/label: value}
 podAnnotations: {example.com/annotation: value}
