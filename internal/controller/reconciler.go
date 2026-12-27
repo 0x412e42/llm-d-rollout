@@ -115,7 +115,6 @@ func (r *Reconciler) machine(ctx context.Context, canary *v1alpha1.InferenceCana
 		ScreenerName: spec.EPP.ScreenerName,
 		ClassLabel:   spec.ClassLabel.Key,
 		ClassValues:  classValues,
-		Now:          r.Now,
 	}
 	screener, err := router.Screener(ctx)
 	if err != nil {
@@ -135,12 +134,13 @@ func (r *Reconciler) machine(ctx context.Context, canary *v1alpha1.InferenceCana
 		Router:  router,
 		Metrics: prom.Analysis{Client: r.Prometheus, Namespace: canary.Namespace, Screener: screener.Name},
 		Workload: workload.Deployments{
-			Client:       r.Client,
-			Namespace:    canary.Namespace,
-			Scope:        scope,
-			VersionLabel: spec.VersionLabel,
-			ClassLabel:   spec.ClassLabel.Key,
-			ClassValues:  classValues,
+			Client:          r.Client,
+			Namespace:       canary.Namespace,
+			Scope:           scope,
+			VersionLabel:    spec.VersionLabel,
+			ClassLabel:      spec.ClassLabel.Key,
+			ClassValues:     classValues,
+			RouterConfigMap: spec.EPP.ConfigMap.Name,
 		},
 		Now: r.Now,
 	}, nil
@@ -189,6 +189,8 @@ func setConditions(canary *v1alpha1.InferenceCanary, outcome rollout.Outcome, ti
 		set(conditionPaused, true, "Requested", "spec.paused is set")
 	case !outcome.State.DisruptedAt.IsZero():
 		set(conditionPaused, true, "StableDisrupted", canary.Status.Message)
+	case outcome.RouterCold:
+		set(conditionPaused, true, "RouterRestarted", canary.Status.Message)
 	case outcome.State.BelowStableHitRate:
 		set(conditionPaused, true, "CanaryBelowStableHitRate", canary.Status.Message)
 	case outcome.State.Inconclusive > 0:

@@ -1,6 +1,9 @@
 package rollout
 
-import "time"
+import (
+	"slices"
+	"time"
+)
 
 type Phase string
 
@@ -51,16 +54,20 @@ type RollbackCause string
 
 const (
 	CauseAborted            RollbackCause = "Aborted"
+	CauseAckTimeout         RollbackCause = "AckTimeout"
 	CauseAnalysisFailed     RollbackCause = "AnalysisFailed"
 	CauseCanaryMissing      RollbackCause = "CanaryMissing"
 	CauseProgressTimeout    RollbackCause = "ProgressTimeout"
 	CauseSuperseded         RollbackCause = "Superseded"
 	CauseWarmUpTimeout      RollbackCause = "WarmUpTimeout"
+	CauseRouterWarmUpFailed RollbackCause = "RouterWarmUpFailed"
 	CauseStableWarmUpFailed RollbackCause = "StableWarmUpFailed"
 )
 
+var nonRejecting = []RollbackCause{CauseAckTimeout, CauseRouterWarmUpFailed, CauseStableWarmUpFailed, CauseWarmUpTimeout}
+
 func (c RollbackCause) Rejects() bool {
-	return c != CauseStableWarmUpFailed && c != CauseWarmUpTimeout
+	return !slices.Contains(nonRejecting, c)
 }
 
 type Revision struct {
@@ -109,6 +116,13 @@ type State struct {
 	// BelowStableHitRate holds the canary at a plateau that is too low.
 	BelowStableHitRate bool
 
+	// RouterInstances are the router pods that have been Ready. Any other one
+	// starts without an index of the caches.
+	RouterInstances []Instance
+	// RouterRestartedAt is when a router pod last started, until the hit rates
+	// have settled again.
+	RouterRestartedAt time.Time
+
 	// Protected holds the marks last set on each Deployment.
 	Protected map[string]Protection
 
@@ -128,5 +142,7 @@ type Outcome struct {
 	Message       string
 	Blocked       bool
 	UnlabeledPods int
-	RequeueAfter  time.Duration
+	// RouterCold is set while the current check waits after a router restart.
+	RouterCold   bool
+	RequeueAfter time.Duration
 }

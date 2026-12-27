@@ -48,22 +48,18 @@ scope becomes stable; if there are several, the one whose pods carry
 
 | Phase | What happens |
 |---|---|
-| `Preparing` | The split pins canary, old, and pending to 0. Canary pods stay pending until EPP has loaded it. |
-| `Progressing` | Steps run. `setWeight` finishes when EPP reports a config load after the write and the exact share. |
+| `Preparing` | The split pins canary, old, and pending to 0, and every EPP replica must report share 0 for the canary. |
+| `Progressing` | Steps run. `setWeight` finishes when every EPP replica reports the share it set. |
 | `ScalingUp` | The canary grows to `stableReplicas` at its last share. |
 | `Switching` | Canary pods become stable, then the previous pods become old. |
 | `Draining` | The previous version keeps running for `scaleDownDelay`, then scales to 0. |
-| `RollingBack` | The share goes to 0. The canary scales to 0 only after EPP acknowledges. |
+| `RollingBack` | The share goes to 0, then the canary scales to 0. If EPP does not confirm the share within 2 minutes, the canary scales to 0 anyway, with the event `RollbackNotAcknowledged`. |
 
 Each reconcile carries out the effects of the phase in `status`, then records at
 most one decision. The next reconcile acts on it, so a restart at any point
 repeats idempotent work and continues.
 
-`ScalingUp` does not wait for the pods it adds to warm up, so they take their part
-of all traffic with an empty cache. To avoid that, give the last `setWeight` as
-many `canaryReplicas` as `stableReplicas`, followed by `waitFor` and `analyze`. The
-event `ColdPodsPromoted` names the pods that served fewer than `minRequests` in the
-three windows before the switch.
+Give the last step as many `canaryReplicas` as `stableReplicas`, followed by `waitFor`: pods added in `ScalingUp` are not warmed up.
 
 A cold stable cache makes the canary look better than it is. If a stable pod
 starts, or its main container restarts, before `Switching`, the rollout holds
@@ -78,6 +74,13 @@ repeats the samples of the current step, once the hit rate of each of those pods
 If that takes longer than `stableDisruption.timeout`, 1h by default, it rolls
 back. `spec.paused` stops this timeout too, and has none of its own.
 
+EPP keeps its index of the caches in memory. After it restarts, requests miss the
+cache on both versions until it has learned the index again. When an EPP pod or its
+container starts during a rollout, the next `waitFor` or `analyze`, or the current
+one, holds with the `Paused` condition reason `RouterRestarted`. Once the hit rates
+of stable and canary have reached a plateau, that step starts over without its
+earlier samples. `stableDisruption.timeout` limits this hold too.
+
 `waitFor: Warm` finishes when the canary's hit rate has reached a plateau and is
 at least `waitFor.minHitRatePercent`, 80 by default, of the hit rate of stable. A
 lower plateau holds the share with the `Paused` condition reason
@@ -86,8 +89,13 @@ Set 0 to accept any plateau. Without enough stable traffic to compare with, as a
 `setWeight: 100`, a plateau is enough.
 
 `status.rollbackCause`, also the reason of the `Progressing` condition, tells why
-a version was rolled back. Every cause rejects the version, except two:
+a version was rolled back. Every cause rejects the version, except four:
 
+- `AckTimeout`: an EPP replica did not report the share that was set within
+  `progressTimeout`. Check that EPP reloads its config and that Prometheus scrapes
+  every replica.
+- `RouterWarmUpFailed`: the hit rates did not settle after EPP restarted, often
+  because a version had fewer than `minRequests` per window.
 - `StableWarmUpFailed`: stable pods stayed cold, which says nothing about the
   canary. Check that stable is warm before a retry: a new rollout takes its Ready
   pods as warm.
@@ -96,7 +104,7 @@ a version was rolled back. Every cause rejects the version, except two:
   Usually it cannot hold the working set at its share and replica count. Raise
   `canaryReplicas` or lower `setWeight` before a retry.
 
-To retry after either, set `deploymentRef` to the stable Deployment, wait for the
+To retry after one of these, set `deploymentRef` to the stable Deployment, wait for the
 phase `Stable`, and set it back.
 
 The stable class is never listed in `percent`. A listed stable class would not
@@ -137,6 +145,12 @@ controller is gone, and are removed the same way.
 A sample with fewer than `minRequests` per version does not count. The rollout
 holds its share until there is enough traffic.
 
+The observed share, counted before overflow, may differ from the share `p` that was
+set by `2 * sqrt(p * (1 - p) * 10 / requests)`: 12 points at 50% and 700 requests per
+window, 3 points at 50% and 10000. If that margin is as large as the smaller of the
+two shares, the sample does not count: 5% needs 760 requests per window, 20% needs
+160. The factor 10 is there because affinity sends a whole session to one version.
+
 ## Limits
 
 - The error rate is an estimate, because no metric reports errors per revision.
@@ -147,8 +161,10 @@ holds its share until there is enough traffic.
 - If EPP is down, the standalone chart's Envoy sends requests to any Ready pod
   in the pool, including pending ones. The controller cannot prevent it.
 - A pod without any class label gets traffic until the controller labels it.
-- `trafficSplit.routes` to the canary add traffic on top of its percent, which
-  widens the share gap.
+- `trafficSplit.routes` to the canary add traffic on top of its percent, and
+  `affinity.prefixCache` may exceed it by `shareSlack`. With many requests per
+  window either can fail the share gap. So can sessions with far more than 10
+  requests per window.
 - `abort` has no effect after `Switching`. To go back, set `deploymentRef` to
   the previous Deployment.
 - Deleting the InferenceCanary leaves the split, labels, and replicas as they are.
@@ -159,6 +175,8 @@ holds its share until there is enough traffic.
 - If all stable pods restarted, and stable had fewer than `minRequests` in the
   three windows before, there is no hit rate to compare with. A plateau is then
   enough.
+- EPP pods are found by the ConfigMap `spec.epp.configMap` they mount. Restarts of an
+  EPP that gets its config another way go unnoticed.
 - The main container is the one named by `kubectl.kubernetes.io/default-container`,
   or else the first.
 

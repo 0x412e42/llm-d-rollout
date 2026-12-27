@@ -11,6 +11,8 @@ const (
 	pollInterval = 5 * time.Second
 	idleInterval = 30 * time.Second
 	immediately  = time.Millisecond
+
+	rollbackAckTimeout = 2 * time.Minute
 )
 
 type Machine struct {
@@ -91,7 +93,7 @@ func (t *tick) run(ctx context.Context) error {
 // new pods, external edits, and work a restart interrupted.
 func (t *tick) enforce(ctx context.Context) error {
 	if t.state.Phase == PhaseRollingBack {
-		if err := t.applyShare(ctx); err != nil {
+		if err := t.applyShare(ctx); err != nil && !t.rollbackOverdue() {
 			return err
 		}
 		return t.labelPods(ctx)
@@ -248,9 +250,9 @@ func (t *tick) idle(ctx context.Context) error {
 	case t.state.Rejected != nil && *t.state.Rejected == canary.revision():
 		t.out.Message = fmt.Sprintf("version %s was rolled back: %s", canary.Version, t.state.Reason)
 	case t.state.Phase == PhaseRolledBack && *t.state.Canary == canary.revision():
-		t.out.Message = fmt.Sprintf("version %s was rolled back: %s; %s and %s do not reject a version: "+
+		t.out.Message = fmt.Sprintf("version %s was rolled back: %s; %s does not reject a version: "+
 			"to retry, set deploymentRef to %s, wait for the phase %s, and set it back",
-			canary.Version, t.state.Reason, CauseStableWarmUpFailed, CauseWarmUpTimeout, stable.Name, PhaseStable)
+			canary.Version, t.state.Reason, t.state.RollbackCause, stable.Name, PhaseStable)
 	case canary.Problem != "":
 		t.block(fmt.Sprintf("Deployment %s: %s", canary.Name, canary.Problem))
 	case stable.Problem != "":
@@ -287,7 +289,7 @@ func (t *tick) prepare(ctx context.Context) error {
 		return fmt.Errorf("verify initial split: %w", err)
 	}
 	if !acked {
-		t.waitForProgress("the router to load the initial split")
+		t.waitForProgress(CauseAckTimeout, "the router to load the initial split")
 		return nil
 	}
 	t.state.Phase = PhaseProgressing
@@ -314,10 +316,12 @@ func (t *tick) interruption() (cause RollbackCause, message string) {
 
 func (t *tick) rollBack(cause RollbackCause, message string) {
 	t.state.Phase = PhaseRollingBack
+	t.state.StepStartedAt = t.now
 	t.state.AppliedPercent = 0
 	t.state.PausedAt = time.Time{}
 	t.state.DisruptedAt = time.Time{}
 	t.state.ColdPods = nil
+	t.state.RouterRestartedAt = time.Time{}
 	t.state.BelowStableHitRate = false
 	t.state.RollbackCause = cause
 	t.state.Reason = message
@@ -325,12 +329,20 @@ func (t *tick) rollBack(cause RollbackCause, message string) {
 	t.out.RequeueAfter = immediately
 }
 
+func (t *tick) rollbackOverdue() bool {
+	return t.now.Sub(t.state.StepStartedAt) >= rollbackAckTimeout
+}
+
 func (t *tick) finishRollback(ctx context.Context) error {
 	acked, err := t.Router.VerifyShare(ctx, t.state.Canary.Version, 0)
-	if err != nil {
+	switch {
+	case acked:
+	case t.rollbackOverdue():
+		t.warn("RollbackNotAcknowledged", fmt.Sprintf("the router did not confirm within %s that version %s gets no traffic; scaling it to zero anyway",
+			rollbackAckTimeout, t.state.Canary.Version))
+	case err != nil:
 		return fmt.Errorf("verify rollback: %w", err)
-	}
-	if !acked {
+	default:
 		t.wait("the router to stop sending traffic to the canary")
 		return nil
 	}
@@ -351,6 +363,7 @@ func (t *tick) hold(ctx context.Context) (bool, error) {
 		if err := t.detectColdPods(ctx); err != nil {
 			return true, err
 		}
+		t.detectRouterRestart()
 	}
 	if t.spec.Paused && t.state.Phase.pausable() {
 		t.pause()
@@ -377,19 +390,28 @@ func (t *tick) pause() {
 func (t *tick) resume() {
 	paused := t.now.Sub(t.state.PausedAt)
 	t.state.StepStartedAt = t.state.StepStartedAt.Add(paused)
-	switch {
-	case t.state.DisruptedAt.After(t.state.PausedAt):
-		t.state.DisruptedAt = t.now
-	case !t.state.DisruptedAt.IsZero():
-		t.state.DisruptedAt = t.state.DisruptedAt.Add(paused)
-	}
+	t.state.DisruptedAt = t.withoutPause(t.state.DisruptedAt)
+	t.state.RouterRestartedAt = t.withoutPause(t.state.RouterRestartedAt)
 	t.state.PausedAt = time.Time{}
 	t.decide("Resumed", "the rollout continues")
 }
 
-func (t *tick) waitForProgress(target string) {
+// withoutPause moves the start of a hold, so that the pause does not count
+// towards its timeout.
+func (t *tick) withoutPause(heldSince time.Time) time.Time {
+	switch {
+	case heldSince.IsZero():
+		return heldSince
+	case heldSince.After(t.state.PausedAt):
+		return t.now
+	default:
+		return heldSince.Add(t.now.Sub(t.state.PausedAt))
+	}
+}
+
+func (t *tick) waitForProgress(cause RollbackCause, target string) {
 	if t.now.Sub(t.state.StepStartedAt) > t.spec.ProgressTimeout {
-		t.rollBack(CauseProgressTimeout, fmt.Sprintf("waited %s for %s", t.spec.ProgressTimeout, target))
+		t.rollBack(cause, fmt.Sprintf("waited %s for %s", t.spec.ProgressTimeout, target))
 		return
 	}
 	t.wait(target)

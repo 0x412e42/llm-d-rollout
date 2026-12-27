@@ -25,7 +25,6 @@ func toSpec(in v1alpha1.InferenceCanarySpec) rollout.Spec {
 			TTFTIncreasePercent:      int(ptr.Deref(in.Analysis.MaxTTFTIncreasePercent, 0)),
 			ErrorRateIncreasePercent: int(ptr.Deref(in.Analysis.MaxErrorRateIncreasePercent, 0)),
 			OverflowPercent:          int(ptr.Deref(in.Analysis.MaxOverflowPercent, 0)),
-			ShareGapPercent:          int(ptr.Deref(in.Analysis.MaxShareGapPercent, 0)),
 			WarmUpTolerancePercent:   int(ptr.Deref(in.Analysis.WarmUpTolerancePercent, 0)),
 			MinHitRatePercent:        int(ptr.Deref(in.StableDisruption.MinHitRatePercent, 0)),
 			MinRequests:              int(in.Analysis.MinRequests),
@@ -100,19 +99,19 @@ func toState(in v1alpha1.InferenceCanaryStatus) rollout.State {
 		RollbackCause:  rollout.RollbackCause(in.RollbackCause),
 		Reason:         in.Reason,
 
+		StableInstances:      toInstances(in.StableInstances),
 		StableSince:          toTime(in.StableSince),
 		DisruptedAt:          toTime(in.DisruptedAt),
 		ColdPods:             slices.Clone(in.ColdPods),
 		StableHitRatePercent: int(in.StableHitRatePercent),
 		BelowStableHitRate:   in.BelowStableHitRate,
+		RouterInstances:      toInstances(in.RouterInstances),
+		RouterRestartedAt:    toTime(in.RouterRestartedAt),
 
 		Protected: map[string]rollout.Protection{},
 	}
 	for deployment, protection := range in.Protected {
 		state.Protected[deployment] = rollout.Protection(protection)
-	}
-	for _, instance := range in.StableInstances {
-		state.StableInstances = append(state.StableInstances, rollout.Instance(instance))
 	}
 	for _, revision := range in.History {
 		state.History = append(state.History, rollout.Revision(revision))
@@ -145,18 +144,17 @@ func applyState(state rollout.State, out *v1alpha1.InferenceCanaryStatus) {
 	}
 	out.RollbackCause = string(state.RollbackCause)
 	out.Reason = state.Reason
+	out.StableInstances = fromInstances(state.StableInstances)
 	out.StableSince = fromTime(state.StableSince)
 	out.DisruptedAt = fromTime(state.DisruptedAt)
 	out.ColdPods = slices.Clone(state.ColdPods)
 	out.StableHitRatePercent = int32(state.StableHitRatePercent)
 	out.BelowStableHitRate = state.BelowStableHitRate
+	out.RouterInstances = fromInstances(state.RouterInstances)
+	out.RouterRestartedAt = fromTime(state.RouterRestartedAt)
 	out.Protected = map[string]v1alpha1.ProtectionStatus{}
 	for deployment, protection := range state.Protected {
 		out.Protected[deployment] = v1alpha1.ProtectionStatus(protection)
-	}
-	out.StableInstances = nil
-	for _, instance := range state.StableInstances {
-		out.StableInstances = append(out.StableInstances, v1alpha1.PodInstance(instance))
 	}
 	out.ObservedShare = ""
 	if state.ObservedShare != nil {
@@ -182,6 +180,22 @@ func fromRevision(in *rollout.Revision) *v1alpha1.RevisionStatus {
 	}
 	revision := v1alpha1.RevisionStatus(*in)
 	return &revision
+}
+
+func toInstances(in []v1alpha1.PodInstance) []rollout.Instance {
+	var instances []rollout.Instance
+	for _, instance := range in {
+		instances = append(instances, rollout.Instance(instance))
+	}
+	return instances
+}
+
+func fromInstances(in []rollout.Instance) []v1alpha1.PodInstance {
+	var instances []v1alpha1.PodInstance
+	for _, instance := range in {
+		instances = append(instances, v1alpha1.PodInstance(instance))
+	}
+	return instances
 }
 
 func toTime(in *metav1.Time) time.Time {

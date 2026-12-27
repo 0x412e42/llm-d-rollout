@@ -40,13 +40,9 @@ const eppConfig = `plugins:
 `
 
 // routerMetrics reports the new version as the only one with traffic.
-type routerMetrics struct{ now func() time.Time }
+type routerMetrics struct{}
 
-func (m routerMetrics) Query(_ context.Context, query string, _ time.Time, _ ...promv1.Option) (model.Value, promv1.Warnings, error) {
-	if strings.Contains(query, "process_start_time_seconds") {
-		loaded := float64(m.now().Add(time.Second).Unix())
-		return model.Vector{{Metric: model.Metric{"pod": "epp"}, Value: model.SampleValue(loaded)}}, nil, nil
-	}
+func (routerMetrics) Query(_ context.Context, query string, _ time.Time, _ ...promv1.Option) (model.Value, promv1.Warnings, error) {
 	if strings.HasPrefix(query, "llm_d_epp_disaggregatedset_revision_gating_share") {
 		return model.Vector{
 			{Metric: model.Metric{"pod": "epp", "revision": "1"}, Value: 0},
@@ -166,19 +162,20 @@ func TestProgressingReasonExplainsTheRollback(t *testing.T) {
 func TestPausedReasonExplainsTheHold(t *testing.T) {
 	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	tests := map[string]struct {
-		state rollout.State
-		want  string
+		outcome rollout.Outcome
+		want    string
 	}{
-		"requested":        {rollout.State{PausedAt: at, DisruptedAt: at, BelowStableHitRate: true}, "Requested"},
-		"stable_disrupted": {rollout.State{DisruptedAt: at, BelowStableHitRate: true}, "StableDisrupted"},
-		"low_hit_rate":     {rollout.State{BelowStableHitRate: true}, "CanaryBelowStableHitRate"},
-		"little_traffic":   {rollout.State{Inconclusive: 1}, "InsufficientData"},
+		"requested":        {rollout.Outcome{State: rollout.State{PausedAt: at, DisruptedAt: at, BelowStableHitRate: true}}, "Requested"},
+		"stable_disrupted": {rollout.Outcome{State: rollout.State{DisruptedAt: at, BelowStableHitRate: true}}, "StableDisrupted"},
+		"router_restarted": {rollout.Outcome{State: rollout.State{BelowStableHitRate: true, Inconclusive: 1}, RouterCold: true}, "RouterRestarted"},
+		"low_hit_rate":     {rollout.Outcome{State: rollout.State{BelowStableHitRate: true}}, "CanaryBelowStableHitRate"},
+		"little_traffic":   {rollout.Outcome{State: rollout.State{Inconclusive: 1}}, "InsufficientData"},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			canary := &v1alpha1.InferenceCanary{}
-			test.state.Phase = rollout.PhaseProgressing
-			setConditions(canary, rollout.Outcome{State: test.state}, nil)
+			test.outcome.State.Phase = rollout.PhaseProgressing
+			setConditions(canary, test.outcome, nil)
 			paused := meta.FindStatusCondition(canary.Status.Conditions, conditionPaused)
 			if paused.Status != metav1.ConditionTrue || paused.Reason != test.want {
 				t.Errorf("Paused = %s with reason %s, want True with %s", paused.Status, paused.Reason, test.want)
@@ -208,6 +205,7 @@ func TestStatusRoundTripKeepsState(t *testing.T) {
 		RollbackCause: rollout.CauseAborted, Reason: "r",
 		StableInstances: []rollout.Instance{{Name: "p", UID: "u", Restarts: 1}}, StableSince: at,
 		DisruptedAt: at, ColdPods: []string{"p"}, StableHitRatePercent: 60, BelowStableHitRate: true,
+		RouterInstances: []rollout.Instance{{Name: "r", UID: "v", Restarts: 2}}, RouterRestartedAt: at,
 		Protected: map[string]rollout.Protection{"a": {Deletion: true, TemplateChange: true}},
 	}
 	value := reflect.ValueOf(want)
@@ -239,7 +237,7 @@ func newClient(t *testing.T, objects ...client.Object) client.Client {
 func newReconciler(kube client.Client) *Reconciler {
 	return &Reconciler{
 		Client: kube, Uncached: kube, Recorder: events.NewFakeRecorder(100), Now: time.Now,
-		Prometheus: prom.Client{API: routerMetrics{time.Now}, Now: time.Now},
+		Prometheus: prom.Client{API: routerMetrics{}, Now: time.Now},
 	}
 }
 

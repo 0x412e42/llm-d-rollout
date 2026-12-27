@@ -21,6 +21,8 @@ func evaluate(check Check, limits Limits, percent int, comparison Comparison) (v
 			limits.MinRequests, stable.Requests, canary.Requests)
 	}
 
+	share := float64(percent) / 100
+	noise := shareNoise(share, comparison.Drawn)
 	var failures []string
 	if increase := 100 * (canary.ErrorRate - stable.ErrorRate); increase > float64(limits.ErrorRateIncreasePercent)+errorRateNoise(stable, canary) {
 		failures = append(failures, fmt.Sprintf("error rate %.1f%% vs %.1f%% on stable", 100*canary.ErrorRate, 100*stable.ErrorRate))
@@ -28,8 +30,9 @@ func evaluate(check Check, limits Limits, percent int, comparison Comparison) (v
 	if overflow := 100 * comparison.OverflowRate; overflow > float64(limits.OverflowPercent) {
 		failures = append(failures, fmt.Sprintf("%.1f%% of canary requests overflowed", overflow))
 	}
-	if gap := 100*comparison.ObservedShare - float64(percent); max(gap, -gap) > float64(limits.ShareGapPercent) {
-		failures = append(failures, fmt.Sprintf("observed share %.1f%% vs %d%% set", 100*comparison.ObservedShare, percent))
+	if math.Abs(comparison.ObservedShare-share) > noise {
+		failures = append(failures, fmt.Sprintf("observed share %.1f%% vs %d%% set, more than the noise of %.1f points",
+			100*comparison.ObservedShare, percent, 100*noise))
 	}
 	if regressed(stable.ITL, canary.ITL, limits.ITLIncreasePercent) {
 		failures = append(failures, fmt.Sprintf("ITL p95 %.4fs vs %.4fs on stable", *canary.ITL, *stable.ITL))
@@ -41,6 +44,9 @@ func evaluate(check Check, limits Limits, percent int, comparison Comparison) (v
 		return verdictFail, strings.Join(failures, "; ")
 	}
 
+	if noise >= min(share, 1-share) {
+		return verdictInconclusive, fmt.Sprintf("%.0f requests are too few to judge a share of %d%%", comparison.Drawn, percent)
+	}
 	if stable.ITL == nil || canary.ITL == nil {
 		return verdictInconclusive, "no ITL observations"
 	}
@@ -56,6 +62,16 @@ func evaluate(check Check, limits Limits, percent int, comparison Comparison) (v
 // the square root of the requests.
 func errorRateNoise(stable, canary Stats) float64 {
 	return 100 * 2 * math.Sqrt(1/stable.Requests+1/canary.Requests)
+}
+
+// requestsPerDraw is an estimate: with affinity the router draws a version once
+// per session, so the requests of a session are not independent.
+const requestsPerDraw = 10
+
+// shareNoise is two standard deviations of the share that requests show when
+// the router draws the canary with probability share.
+func shareNoise(share, requests float64) float64 {
+	return 2 * math.Sqrt(share*(1-share)*requestsPerDraw/requests)
 }
 
 func regressed(stable, canary *float64, limitPercent int) bool {

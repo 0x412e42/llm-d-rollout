@@ -70,23 +70,28 @@ func (t *tick) waitForWarmStable(ctx context.Context) error {
 		t.rollBack(CauseStableWarmUpFailed, fmt.Sprintf("stable pods did not warm up within %s: %s", t.spec.DisruptionTimeout, coldPods))
 		return nil
 	}
-	target := "stable pods to warm up: " + coldPods
-	// Earlier windows would include the cache from before the restart.
-	observable := t.state.StableSince.Add(t.spec.plateauTime())
-	if t.now.Before(observable) {
+	warm, err := t.observe(ctx, t.state.StableSince, deadline, "stable pods to warm up: "+coldPods, t.coldPodsWarmedUp)
+	if warm {
+		t.endDisruption()
+	}
+	return err
+}
+
+// observe schedules the next look until warm holds. Windows that began before
+// since would include the cache from before the restart.
+func (t *tick) observe(ctx context.Context, since, deadline time.Time, target string, warm func(context.Context) (bool, error)) (bool, error) {
+	if observable := since.Add(t.spec.plateauTime()); t.now.Before(observable) {
 		t.waitUntil(earlier(observable, deadline), target)
-		return nil
+		return false, nil
 	}
-	warm, err := t.coldPodsWarmedUp(ctx)
+	done, err := warm(ctx)
 	if err != nil {
-		return err
+		return false, err
 	}
-	if !warm {
+	if !done {
 		t.waitUntil(earlier(t.now.Add(idleInterval), deadline), target)
-		return nil
 	}
-	t.endDisruption()
-	return nil
+	return done, nil
 }
 
 func (t *tick) coldPodsWarmedUp(ctx context.Context) (bool, error) {

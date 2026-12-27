@@ -136,6 +136,22 @@ func (p *pool) crashContainer(pod corev1.Pod, name string) {
 	}
 }
 
+// blockRouterReloads changes a setting the screener reads only at startup, so it
+// refuses this config and every later one.
+func (p *pool) blockRouterReloads() {
+	p.T.Helper()
+	const key = "default-plugins.yaml"
+	configMap := testkube.Get(p.Namespace, "router-epp", &corev1.ConfigMap{})
+	changed := strings.Replace(configMap.Data[key], "x-session-id", "x-other-id", 1)
+	if changed == configMap.Data[key] {
+		p.T.Fatal("the router config has no x-session-id")
+	}
+	configMap.Data[key] = changed
+	if err := kube.Update(p.T.Context(), configMap); err != nil {
+		p.T.Fatal(err)
+	}
+}
+
 func (p *pool) reconfigureSimulators(version, config string) {
 	p.T.Helper()
 	for _, pod := range p.pods(client.MatchingLabels{"revision": version}) {

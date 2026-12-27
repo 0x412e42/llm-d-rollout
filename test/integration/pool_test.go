@@ -217,8 +217,6 @@ func (p *pool) answer(ctx context.Context, query string) (model.Vector, error) {
 	}
 	has := func(metric string) bool { return strings.Contains(query, metric) }
 	switch {
-	case has("last_reload_success"), has("process_start_time"):
-		return value(float64(time.Now().Unix())), nil
 	case has("revision_gating_share"):
 		result := model.Vector{}
 		for version, share := range shares {

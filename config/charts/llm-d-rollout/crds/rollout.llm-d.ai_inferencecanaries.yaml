@@ -88,14 +88,6 @@ spec:
                     format: int32
                     minimum: 0
                     type: integer
-                  maxShareGapPercent:
-                    default: 10
-                    description: |-
-                      MaxShareGapPercent bounds the distance, in percentage points, between
-                      the set and the observed canary share.
-                    format: int32
-                    minimum: 0
-                    type: integer
                   maxTTFTIncreasePercent:
                     default: 20
                     format: int32
@@ -238,8 +230,9 @@ spec:
                     type: integer
                   timeout:
                     default: 1h
-                    description: Timeout rolls back when the pods have not warmed
-                      up.
+                    description: |-
+                      Timeout rolls back when the pods have not warmed up. It also bounds the
+                      wait for the hit rates to settle after a router restart.
                     type: string
                 type: object
               stableReplicas:
@@ -449,8 +442,9 @@ spec:
                 format: int64
                 type: integer
               observedShare:
-                description: ObservedShare is the canary's fraction of requests in
-                  the last sample.
+                description: |-
+                  ObservedShare is the canary's fraction of requests in the last sample,
+                  before overflow.
                 type: string
               pausedAt:
                 format: date-time
@@ -485,8 +479,8 @@ spec:
               rejected:
                 description: |-
                   Rejected is the last rolled-back version. It is not retried until its
-                  version label or the deploymentRef changes. The causes StableWarmUpFailed
-                  and WarmUpTimeout reject nothing.
+                  version label or the deploymentRef changes. The causes AckTimeout,
+                  RouterWarmUpFailed, StableWarmUpFailed and WarmUpTimeout reject nothing.
                 properties:
                   deployment:
                     type: string
@@ -498,9 +492,34 @@ spec:
                 type: object
               rollbackCause:
                 description: |-
-                  RollbackCause is why the last rollback happened: Aborted, AnalysisFailed,
-                  CanaryMissing, ProgressTimeout, Superseded, WarmUpTimeout, or
-                  StableWarmUpFailed.
+                  RollbackCause is why the last rollback happened: Aborted, AckTimeout,
+                  AnalysisFailed, CanaryMissing, ProgressTimeout, RouterWarmUpFailed,
+                  StableWarmUpFailed, Superseded, or WarmUpTimeout.
+                type: string
+              routerInstances:
+                description: |-
+                  RouterInstances are the router pods that have been Ready. Any other one
+                  holds the current check.
+                items:
+                  properties:
+                    name:
+                      type: string
+                    restarts:
+                      format: int32
+                      type: integer
+                    uid:
+                      type: string
+                  required:
+                  - name
+                  - restarts
+                  - uid
+                  type: object
+                type: array
+              routerRestartedAt:
+                description: |-
+                  RouterRestartedAt is when a router pod last started, until the hit rates
+                  have settled again.
+                format: date-time
                 type: string
               samples:
                 properties:
