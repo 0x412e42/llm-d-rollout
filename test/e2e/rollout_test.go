@@ -3,31 +3,51 @@
 package e2e
 
 import (
+	"strings"
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"llm-d-rollout/api/v1alpha1"
 	"llm-d-rollout/test/internal/testkube"
 )
 
-// degradeAtStep is the wait before the last analysis in testdata/canary.yaml.
-const degradeAtStep = 5
+// Steps of testdata/canary.yaml.
+const (
+	firstWarmUp       = 2
+	firstLatencyCheck = 3
+	lastWarmUp        = 5
+	lastLatencyCheck  = 6
+)
 
 var chats = workload{canaryCache: ampleCache, turns: 5}
 
 func TestRollouts(t *testing.T) {
-	cluster := testkube.Namespace{T: t, Kube: kube}
-	cluster.CreateFromFile("testdata/prometheus.yaml")
+	shared := testkube.Namespace{T: t, Kube: kube}
+	shared.CreateFromFile("testdata/prometheus.yaml")
 
 	t.Run("healthy_cold_canary_is_promoted", testPromotion)
 	t.Run("slow_canary_is_rolled_back", func(t *testing.T) {
-		testRollback(t, "slow", `{"latencies":{"inter-token-latency":"15ms"}}`)
+		testRollback(t, "slow", `{"latencies":{"inter-token-latency":"15ms"}}`, "ITL")
+	})
+	t.Run("canary_with_a_slow_first_token_is_rolled_back", func(t *testing.T) {
+		testRollback(t, "slow-first-token", `{"latencies":{"prefill-overhead":"100ms"}}`, "TTFT")
 	})
 	t.Run("failing_canary_is_rolled_back", func(t *testing.T) {
-		testRollback(t, "errors", `{"failure-injection-rate":40,"failure-types":["server_error"]}`)
+		testRollback(t, "errors", `{"failure-injection-rate":40,"failure-types":["server_error"]}`, "error rate")
 	})
+	t.Run("replaced_stable_pod_holds_the_rollout_until_warm", func(t *testing.T) {
+		testStableDisruption(t, "stable-replaced", func(p *pool, pod corev1.Pod) { p.deletePod(pod) })
+	})
+	t.Run("crashed_stable_container_holds_the_rollout_until_warm", func(t *testing.T) {
+		testStableDisruption(t, "stable-crashed", func(p *pool, pod corev1.Pod) { p.crashContainer(pod, "sim") })
+	})
+	t.Run("router_restarts_do_not_fail_a_healthy_canary", testRouterRestarts)
+	t.Run("rollout_without_traffic_is_held", testTrafficGap)
 	t.Run("canary_with_a_small_cache_is_retried_with_more_replicas", testRetryAfterWarmUpTimeout)
 }
 
@@ -65,8 +85,7 @@ func testRetryAfterWarmUpTimeout(t *testing.T) {
 	p.WaitForStatus(6*time.Minute, func(s v1alpha1.InferenceCanaryStatus) bool { return s.BelowStableHitRate })
 	p.WaitForEvent("CanaryBelowStableHitRate")
 	p.WaitForPhase(4*time.Minute, "RolledBack")
-	status := testkube.Get(p.Namespace, testkube.CanaryName, &v1alpha1.InferenceCanary{}).Status
-	if status.RollbackCause != "WarmUpTimeout" || status.Rejected != nil {
+	if status := p.Status(); status.RollbackCause != "WarmUpTimeout" || status.Rejected != nil {
 		t.Fatalf("cause = %s, rejected = %v; want WarmUpTimeout without a rejection", status.RollbackCause, status.Rejected)
 	}
 	p.AssertReplicas(map[string]int32{"sim-v1": 2, "sim-v2": 0})
@@ -84,15 +103,67 @@ func testRetryAfterWarmUpTimeout(t *testing.T) {
 	}
 }
 
-func testRollback(t *testing.T, namespace, degradation string) {
+func reached(step int32) func(v1alpha1.InferenceCanaryStatus) bool {
+	return func(s v1alpha1.InferenceCanaryStatus) bool { return s.CurrentStep >= step }
+}
+
+func testRouterRestarts(t *testing.T) {
+	t.Parallel()
+	p := newPool(t, "router-restarts", chats)
+	router := client.MatchingLabels{"llm-d-router-standalone": "router-epp"}
+	p.StartRollout("sim-v2")
+	p.WaitForStatus(10*time.Minute, reached(firstLatencyCheck))
+	p.deletePod(p.anyPod(router), client.GracePeriodSeconds(0))
+	p.WaitForStatus(10*time.Minute, reached(lastLatencyCheck))
+	p.crashContainer(p.anyPod(router), "epp")
+	p.WaitForStatus(10*time.Minute, promoted)
+	p.AssertReplicas(map[string]int32{"sim-v1": 0, "sim-v2": 2})
+}
+
+func testTrafficGap(t *testing.T) {
+	t.Parallel()
+	p := newPool(t, "traffic-gap", chats)
+	p.StartRollout("sim-v2")
+	p.WaitForStatus(10*time.Minute, reached(firstLatencyCheck))
+	p.load.paused.Store(true)
+	p.WaitForStatus(3*time.Minute, func(s v1alpha1.InferenceCanaryStatus) bool {
+		paused := meta.FindStatusCondition(s.Conditions, "Paused")
+		return s.Samples.Inconclusive >= 3 && paused != nil && paused.Reason == "InsufficientData"
+	})
+	p.WaitForEvent("AnalysisInconclusive")
+	if status := p.Status(); status.CurrentStep != firstLatencyCheck || status.AppliedPercent != 20 {
+		t.Errorf("held at step %d with %d%%, want step %d with 20%%", status.CurrentStep, status.AppliedPercent, firstLatencyCheck)
+	}
+	p.load.paused.Store(false)
+	p.WaitForStatus(12*time.Minute, promoted)
+	p.AssertReplicas(map[string]int32{"sim-v1": 0, "sim-v2": 2})
+}
+
+func testStableDisruption(t *testing.T, namespace string, disrupt func(*pool, corev1.Pod)) {
 	t.Parallel()
 	p := newPool(t, namespace, chats)
 	p.StartRollout("sim-v2")
-	p.WaitForStatus(10*time.Minute, func(s v1alpha1.InferenceCanaryStatus) bool { return s.CurrentStep >= degradeAtStep })
+	p.WaitForStatus(5*time.Minute, reached(firstWarmUp))
+	disrupt(p, p.anyPod(client.MatchingLabels{"revision": "v1"}))
+	p.WaitForStatus(time.Minute, func(s v1alpha1.InferenceCanaryStatus) bool { return s.DisruptedAt != nil })
+	p.WaitForStatus(10*time.Minute, func(s v1alpha1.InferenceCanaryStatus) bool { return s.DisruptedAt == nil })
+	p.WaitForEvent("StableWarm")
+	p.WaitForStatus(12*time.Minute, promoted)
+	p.AssertReplicas(map[string]int32{"sim-v1": 0, "sim-v2": 2})
+}
+
+func testRollback(t *testing.T, namespace, degradation, signal string) {
+	t.Parallel()
+	p := newPool(t, namespace, chats)
+	p.StartRollout("sim-v2")
+	p.WaitForStatus(10*time.Minute, reached(lastWarmUp))
 	p.reconfigureSimulators("v2", degradation)
 	p.WaitForPhase(5*time.Minute, "RolledBack")
 
 	p.AssertReplicas(map[string]int32{"sim-v1": 2, "sim-v2": 0})
 	p.assertStrayUnused("v1")
 	p.WaitForEvent("AnalysisFailed")
+	if status := p.Status(); !strings.Contains(status.Reason, signal) || status.Rejected == nil || status.Rejected.Version != "v2" {
+		t.Errorf("reason = %q, rejected = %v; want %s and version v2", status.Reason, status.Rejected, signal)
+	}
 }

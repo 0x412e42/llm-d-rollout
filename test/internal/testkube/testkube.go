@@ -118,12 +118,17 @@ func (n Namespace) WaitForPhase(timeout time.Duration, phases ...string) {
 func (n Namespace) WaitForStatus(timeout time.Duration, reached func(v1alpha1.InferenceCanaryStatus) bool) {
 	n.T.Helper()
 	WaitFor(n.T, timeout, func() error {
-		status := Get(n, CanaryName, &v1alpha1.InferenceCanary{}).Status
+		status := n.Status()
 		if reached(status) {
 			return nil
 		}
 		return fmt.Errorf("phase %q, step %d: %s; conditions: %+v", status.Phase, status.CurrentStep, status.Message, status.Conditions)
 	})
+}
+
+func (n Namespace) Status() v1alpha1.InferenceCanaryStatus {
+	n.T.Helper()
+	return Get(n, CanaryName, &v1alpha1.InferenceCanary{}).Status
 }
 
 // WaitForEvent polls, because events are sent after the status is updated.

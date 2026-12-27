@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -31,8 +32,9 @@ type message struct {
 // load sends chats that share long documents, so a version with a cold KV cache
 // answers slower until it has seen them.
 type load struct {
-	url   string
-	turns int
+	url    string
+	turns  int
+	paused atomic.Bool
 
 	mutex     sync.Mutex
 	revisions map[string]int
@@ -46,6 +48,10 @@ func startLoad(t *testing.T, url string, turns int) *load {
 	for range sessions {
 		running.Go(func() {
 			for ctx.Err() == nil {
+				if l.paused.Load() {
+					time.Sleep(thinkTime)
+					continue
+				}
 				l.chat(ctx)
 			}
 		})

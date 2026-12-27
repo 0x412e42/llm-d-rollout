@@ -187,6 +187,15 @@ func TestPausedReasonExplainsTheHold(t *testing.T) {
 	}
 }
 
+func TestLongEventsAreCut(t *testing.T) {
+	recorder := events.NewFakeRecorder(1)
+	message := strings.Repeat("x", maxEventNote+1)
+	(&Reconciler{Recorder: recorder}).announce(&v1alpha1.InferenceCanary{}, rollout.Outcome{Events: []rollout.Event{{Reason: "Long", Message: message}}})
+	if got := strings.Count(<-recorder.Events, "x"); got != maxEventNote {
+		t.Errorf("event note has %d characters, want %d", got, maxEventNote)
+	}
+}
+
 func TestStatusRoundTripKeepsState(t *testing.T) {
 	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	share := 0.125

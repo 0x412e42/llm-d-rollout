@@ -207,12 +207,15 @@ func setConditions(canary *v1alpha1.InferenceCanary, outcome rollout.Outcome, ti
 	}
 }
 
+// maxEventNote is the API server's limit; it rejects longer events.
+const maxEventNote = 1024
+
 func (r *Reconciler) announce(canary *v1alpha1.InferenceCanary, outcome rollout.Outcome) {
 	for _, event := range outcome.Events {
 		kind := corev1.EventTypeNormal
 		if event.Warning {
 			kind = corev1.EventTypeWarning
 		}
-		r.Recorder.Eventf(canary, nil, kind, event.Reason, "Rollout", "%s", event.Message)
+		r.Recorder.Eventf(canary, nil, kind, event.Reason, "Rollout", "%s", event.Message[:min(len(event.Message), maxEventNote)])
 	}
 }

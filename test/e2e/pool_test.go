@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -94,12 +95,44 @@ func (p *pool) pods(labels client.MatchingLabels) []corev1.Pod {
 	return pods.Items
 }
 
+func (p *pool) anyPod(labels client.MatchingLabels) corev1.Pod {
+	p.T.Helper()
+	pods := p.pods(labels)
+	if len(pods) == 0 {
+		p.T.Fatalf("no pod has the labels %v", labels)
+	}
+	return pods[0]
+}
+
 func (p *pool) killController() {
 	p.T.Helper()
 	for _, pod := range p.pods(client.MatchingLabels{"app.kubernetes.io/instance": testkube.Release}) {
-		if err := kube.Delete(p.T.Context(), &pod, client.GracePeriodSeconds(0)); err != nil {
-			p.T.Fatal(err)
-		}
+		p.deletePod(pod, client.GracePeriodSeconds(0))
+	}
+}
+
+func (p *pool) deletePod(pod corev1.Pod, options ...client.DeleteOption) {
+	p.T.Helper()
+	if err := kube.Delete(p.T.Context(), &pod, options...); err != nil {
+		p.T.Fatal(err)
+	}
+}
+
+// crashContainer keeps the pod, unlike deletePod.
+func (p *pool) crashContainer(pod corev1.Pod, name string) {
+	p.T.Helper()
+	index := slices.IndexFunc(pod.Status.ContainerStatuses, func(s corev1.ContainerStatus) bool { return s.Name == name })
+	if index < 0 {
+		p.T.Fatalf("pod %s has no container %s", pod.Name, name)
+	}
+	id := strings.TrimPrefix(pod.Status.ContainerStatuses[index].ContainerID, "containerd://")
+	code, output, err := cluster.Exec(p.T.Context(), []string{"crictl", "stop", "--timeout=0", id})
+	if err != nil {
+		p.T.Fatal(err)
+	}
+	if code != 0 {
+		message, _ := io.ReadAll(output)
+		p.T.Fatalf("stop container %s of %s: %s", name, pod.Name, message)
 	}
 }
 

@@ -37,6 +37,7 @@ var (
 	eppImage        = os.Getenv("EPP_IMAGE")
 	controllerImage = cmp.Or(os.Getenv("IMAGE"), "inference-canary:dev")
 
+	cluster        *k3s.K3sContainer
 	kube           client.Client
 	kubeconfigPath string
 	apiServer      *http.Client
@@ -63,7 +64,7 @@ func run(m *testing.M) (code int, err error) {
 			return 0, err
 		}
 	}
-	cluster, err := k3s.Run(ctx, k3sImage, testcontainers.WithCmdArgs(
+	cluster, err = k3s.Run(ctx, k3sImage, testcontainers.WithCmdArgs(
 		"--disable=metrics-server",
 		"--kubelet-arg=sync-frequency=10s",
 	))
