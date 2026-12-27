@@ -226,11 +226,20 @@ spec:
                   StableDisruption covers stable pods that start or restart during a rollout.
                   The rollout holds until their cache is warm.
                 properties:
-                  timeout:
-                    default: 24h
+                  minHitRatePercent:
+                    default: 80
                     description: |-
-                      Timeout rolls back when the pods have not warmed up. The default covers
-                      a day's quiet hours.
+                      MinHitRatePercent is the cache hit rate each of the pods must reach,
+                      relative to the stable pods that kept running, or to stable before the
+                      disruption if none did. 0 only waits for a plateau.
+                    format: int32
+                    maximum: 100
+                    minimum: 0
+                    type: integer
+                  timeout:
+                    default: 1h
+                    description: Timeout rolls back when the pods have not warmed
+                      up.
                     type: string
                 type: object
               stableReplicas:
@@ -444,13 +453,26 @@ spec:
                 - deployment
                 - version
                 type: object
+              protected:
+                additionalProperties:
+                  properties:
+                    deletion:
+                      type: boolean
+                    templateChange:
+                      type: boolean
+                  type: object
+                description: |-
+                  Protected holds the marks last set on each Deployment. A mark that was
+                  removed by hand is not set again until the next rollout.
+                type: object
               reason:
-                description: Reason explains the last rollback.
+                description: Reason describes the last rollback in detail.
                 type: string
               rejected:
                 description: |-
                   Rejected is the last rolled-back version. It is not retried until its
-                  version label or the deploymentRef changes.
+                  version label or the deploymentRef changes. The causes StableWarmUpFailed
+                  and WarmUpTimeout reject nothing.
                 properties:
                   deployment:
                     type: string
@@ -460,8 +482,13 @@ spec:
                 - deployment
                 - version
                 type: object
+              rollbackCause:
+                description: |-
+                  RollbackCause is why the last rollback happened: Aborted, AnalysisFailed,
+                  CanaryMissing, ProgressTimeout, Superseded, WarmUpTimeout, or
+                  StableWarmUpFailed.
+                type: string
               samples:
-                description: SampleStatus covers the current step.
                 properties:
                   completed:
                     format: int32
@@ -489,21 +516,27 @@ spec:
                 - deployment
                 - version
                 type: object
+              stableHitRatePercent:
+                description: StableHitRatePercent is the cache hit rate before DisruptedAt.
+                format: int32
+                type: integer
               stableInstances:
                 description: |-
                   StableInstances are the stable pods known so far. Any other one is cold
                   and holds the rollout.
                 items:
                   properties:
-                    podUID:
+                    name:
                       type: string
                     restarts:
-                      description: Restarts counts those of the main container.
                       format: int32
                       type: integer
+                    uid:
+                      type: string
                   required:
-                  - podUID
+                  - name
                   - restarts
+                  - uid
                   type: object
                 type: array
               stableSince:

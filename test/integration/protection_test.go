@@ -25,7 +25,14 @@ func TestDeploymentsOfARolloutAreProtected(t *testing.T) {
 	p.WaitForPhase(20*time.Second, "Stable")
 
 	waitUntilRejected(p, func() error { return p.dryRunDelete("v1") })
-	assertAllowed(t, p.dryRunImageChange("v1"), "a template change without a rollout")
+	waitUntilRejected(p, func() error { return p.dryRunImageChange("v1") })
+	assertAllowed(t, p.dryRunImageChange("v2"), "a template change of the next canary")
+
+	p.removeProtection("v1")
+	// Enough time for the controller to put the mark back, if it did.
+	time.Sleep(2 * time.Second)
+	assertAllowed(t, p.dryRunImageChange("v1"), "a template change after removing the mark")
+	assertAllowed(t, p.dryRunDelete("v1"), "deleting stable after removing the mark")
 
 	p.StartRollout("v2")
 	p.WaitForPhase(20*time.Second, "Progressing")
@@ -40,6 +47,16 @@ func TestDeploymentsOfARolloutAreProtected(t *testing.T) {
 		t.Fatal(err)
 	}
 	testkube.WaitFor(t, 20*time.Second, func() error { return p.dryRunDelete("v1") })
+}
+
+func (p *pool) removeProtection(name string) {
+	p.T.Helper()
+	deployment := testkube.Get(p.Namespace, name, &appsv1.Deployment{})
+	original := deployment.DeepCopy()
+	delete(deployment.Annotations, "rollout.llm-d.ai/protect")
+	if err := admin.Patch(p.T.Context(), deployment, client.MergeFrom(original)); err != nil {
+		p.T.Fatal(err)
+	}
 }
 
 func (p *pool) dryRunDelete(name string) error {

@@ -61,10 +61,29 @@ repeats idempotent work and continues.
 
 A cold stable cache makes the canary look better than it is. If a stable pod
 starts, or its main container restarts, before `Switching`, the rollout holds
-with the `Paused` condition reason `StableDisrupted`. It continues by itself once
-the hit rate of those pods plateaus, and repeats the samples of the current step.
-If that takes longer than `stableDisruption.timeout`, 24h by default, it rolls
+with the `Paused` condition reason `StableDisrupted`. It continues by itself, and
+repeats the samples of the current step, once the hit rate of each of those pods:
+
+- has reached a plateau, and
+- is at least `stableDisruption.minHitRatePercent`, 80 by default, of the hit rate
+  of the stable pods that kept running. If none did, it is compared with stable
+  before the disruption.
+
+If that takes longer than `stableDisruption.timeout`, 1h by default, it rolls
 back. `spec.paused` stops this timeout too, and has none of its own.
+
+`status.rollbackCause`, also the reason of the `Progressing` condition, tells why
+a version was rolled back. Every cause rejects the version, except two:
+
+- `StableWarmUpFailed`: stable pods stayed cold, which says nothing about the
+  canary. Check that stable is warm before a retry: a new rollout takes its Ready
+  pods as warm.
+- `WarmUpTimeout`: the canary's hit rate did not plateau within `waitFor.timeout`.
+  Usually it cannot hold the working set at its share and replica count. Raise
+  `canaryReplicas` or lower `setWeight` before a retry.
+
+To retry after either, set `deploymentRef` to the stable Deployment, wait for the
+phase `Stable`, and set it back.
 
 The stable class is never listed in `percent`. A listed stable class would not
 take back the share of a canary that has no Ready pod, and those requests would
@@ -77,13 +96,19 @@ With `protectDeployments: true`, the API server enforces the marks:
 
 | Mark | Set on | Rejected |
 |---|---|---|
-| `deletion` | the stable Deployment, always | deleting it |
-| `template` | the Deployments of a running rollout | changing the pod template, including `kubectl rollout restart` |
+| `deletion` | the stable Deployment | deleting it |
+| `template` | the stable Deployment, and the others while they are part of a rollout | changing the pod template, including `kubectl rollout restart` |
 
-Scaling, and deleting the namespace, stay allowed. To change a template during a
-rollout, set `spec.abort: true` first. The marks stay when the InferenceCanary is
-deleted or the controller is gone; remove them by hand with
-`kubectl annotate deployment <name> rollout.llm-d.ai/protect-`.
+Scaling, and deleting the namespace, stay allowed. For an emergency change,
+remove the marks first:
+
+```shell
+kubectl -n <namespace> annotate deployment <name> rollout.llm-d.ai/protect-
+```
+
+The controller sets them again when the next rollout starts or the current one is
+promoted, not before. The marks stay when the InferenceCanary is deleted or the
+controller is gone, and are removed the same way.
 
 ### Signals
 
@@ -117,6 +142,9 @@ holds its share until there is enough traffic.
   HPA on stable holds the rollout each time it adds a pod, until that pod is warm.
 - A restarted stable pod counts as warm only after `minRequests` in each of three
   windows. With less traffic per pod the hold ends in a rollback.
+- If all stable pods restarted, and stable had fewer than `minRequests` in the
+  three windows before, there is no hit rate to compare with. A plateau is then
+  enough.
 - The main container is the one named by `kubectl.kubernetes.io/default-container`,
   or else the first.
 

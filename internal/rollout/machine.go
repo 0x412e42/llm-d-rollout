@@ -55,8 +55,8 @@ func (t *tick) run(ctx context.Context) error {
 		return nil
 	}
 	if t.state.Phase.abortable() {
-		if reason, message := t.interruption(); reason != "" {
-			t.rollBack(reason, message)
+		if cause, message := t.interruption(); cause != "" {
+			t.rollBack(cause, message)
 			return nil
 		}
 	}
@@ -112,18 +112,29 @@ func (t *tick) applyShare(ctx context.Context) error {
 }
 
 func (t *tick) protect(ctx context.Context) error {
+	protected := map[string]Protection{}
 	for name := range t.snapshot.Deployments {
-		if err := t.Workload.Protect(ctx, name, t.protectionOf(name)); err != nil {
+		protection := t.protectionOf(name)
+		protected[name] = protection
+		// Someone may have removed the mark on purpose. It returns with the
+		// next rollout, which starts from an empty state.
+		if last, marked := t.state.Protected[name]; marked && last == protection {
+			continue
+		}
+		if err := t.Workload.Protect(ctx, name, protection); err != nil {
 			return fmt.Errorf("protect Deployment %s: %w", name, err)
 		}
 	}
+	t.state.Protected = protected
 	return nil
 }
 
 func (t *tick) protectionOf(deployment string) Protection {
-	stable := t.state.Stable.is(deployment)
-	involved := stable || t.state.Canary.is(deployment) || t.state.Previous.is(deployment)
-	return Protection{Deletion: stable, TemplateChange: involved && t.state.Phase.Active()}
+	if t.state.Stable.is(deployment) {
+		return Protection{Deletion: true, TemplateChange: true}
+	}
+	involved := t.state.Canary.is(deployment) || t.state.Previous.is(deployment)
+	return Protection{TemplateChange: involved && t.state.Phase.Active()}
 }
 
 func (t *tick) labelPods(ctx context.Context) error {
@@ -236,6 +247,10 @@ func (t *tick) idle(ctx context.Context) error {
 		t.block(fmt.Sprintf("canary Deployment %s not found in the screener scope", t.spec.CanaryDeployment))
 	case t.state.Rejected != nil && *t.state.Rejected == canary.revision():
 		t.out.Message = fmt.Sprintf("version %s was rolled back: %s", canary.Version, t.state.Reason)
+	case t.state.Phase == PhaseRolledBack && *t.state.Canary == canary.revision():
+		t.out.Message = fmt.Sprintf("version %s was rolled back: %s; %s and %s do not reject a version: "+
+			"to retry, set deploymentRef to %s, wait for the phase %s, and set it back",
+			canary.Version, t.state.Reason, CauseStableWarmUpFailed, CauseWarmUpTimeout, stable.Name, PhaseStable)
 	case canary.Problem != "":
 		t.block(fmt.Sprintf("Deployment %s: %s", canary.Name, canary.Problem))
 	case stable.Problem != "":
@@ -281,30 +296,31 @@ func (t *tick) prepare(ctx context.Context) error {
 	return nil
 }
 
-func (t *tick) interruption() (reason, message string) {
+func (t *tick) interruption() (cause RollbackCause, message string) {
 	canary, exists := t.snapshot.Deployments[t.state.Canary.Deployment]
 	switch {
 	case t.spec.Abort:
-		return "Aborted", "abort was requested"
+		return CauseAborted, "abort was requested"
 	case t.spec.CanaryDeployment != t.state.Canary.Deployment:
-		return "Superseded", fmt.Sprintf("the canary changed to %s", t.spec.CanaryDeployment)
+		return CauseSuperseded, fmt.Sprintf("the canary changed to %s", t.spec.CanaryDeployment)
 	case !exists:
-		return "CanaryMissing", fmt.Sprintf("Deployment %s is gone", t.state.Canary.Deployment)
+		return CauseCanaryMissing, fmt.Sprintf("Deployment %s is gone", t.state.Canary.Deployment)
 	case canary.Version != t.state.Canary.Version:
-		return "Superseded", fmt.Sprintf("the canary version changed to %s", canary.Version)
+		return CauseSuperseded, fmt.Sprintf("the canary version changed to %s", canary.Version)
 	default:
 		return "", ""
 	}
 }
 
-func (t *tick) rollBack(reason, message string) {
+func (t *tick) rollBack(cause RollbackCause, message string) {
 	t.state.Phase = PhaseRollingBack
 	t.state.AppliedPercent = 0
 	t.state.PausedAt = time.Time{}
 	t.state.DisruptedAt = time.Time{}
 	t.state.ColdPods = nil
+	t.state.RollbackCause = cause
 	t.state.Reason = message
-	t.warn(reason, fmt.Sprintf("rolling back version %s: %s", t.state.Canary.Version, message))
+	t.warn(string(cause), fmt.Sprintf("rolling back version %s: %s", t.state.Canary.Version, message))
 	t.out.RequeueAfter = immediately
 }
 
@@ -321,13 +337,20 @@ func (t *tick) finishRollback(ctx context.Context) error {
 		return fmt.Errorf("scale down canary: %w", err)
 	}
 	t.state.Phase = PhaseRolledBack
-	t.state.Rejected = t.state.Canary
+	if t.state.RollbackCause.Rejects() {
+		t.state.Rejected = t.state.Canary
+	}
 	t.warn("RolledBack", fmt.Sprintf("version %s is scaled to zero", t.state.Canary.Version))
 	t.out.RequeueAfter = immediately
 	return nil
 }
 
 func (t *tick) hold(ctx context.Context) (bool, error) {
+	if t.state.Phase.abortable() {
+		if err := t.detectColdPods(ctx); err != nil {
+			return true, err
+		}
+	}
 	if t.spec.Paused && t.state.Phase.pausable() {
 		t.pause()
 		return true, nil
@@ -335,10 +358,10 @@ func (t *tick) hold(ctx context.Context) (bool, error) {
 	if !t.state.PausedAt.IsZero() {
 		t.resume()
 	}
-	if !t.state.Phase.abortable() {
+	if t.state.DisruptedAt.IsZero() {
 		return false, nil
 	}
-	return t.holdWhileDisrupted(ctx)
+	return true, t.waitForWarmStable(ctx)
 }
 
 func (t *tick) pause() {
@@ -353,7 +376,10 @@ func (t *tick) pause() {
 func (t *tick) resume() {
 	paused := t.now.Sub(t.state.PausedAt)
 	t.state.StepStartedAt = t.state.StepStartedAt.Add(paused)
-	if !t.state.DisruptedAt.IsZero() {
+	switch {
+	case t.state.DisruptedAt.After(t.state.PausedAt):
+		t.state.DisruptedAt = t.now
+	case !t.state.DisruptedAt.IsZero():
 		t.state.DisruptedAt = t.state.DisruptedAt.Add(paused)
 	}
 	t.state.PausedAt = time.Time{}
@@ -362,7 +388,7 @@ func (t *tick) resume() {
 
 func (t *tick) waitForProgress(target string) {
 	if t.now.Sub(t.state.StepStartedAt) > t.spec.ProgressTimeout {
-		t.rollBack("ProgressTimeout", fmt.Sprintf("waited %s for %s", t.spec.ProgressTimeout, target))
+		t.rollBack(CauseProgressTimeout, fmt.Sprintf("waited %s for %s", t.spec.ProgressTimeout, target))
 		return
 	}
 	t.wait(target)

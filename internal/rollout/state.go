@@ -47,6 +47,22 @@ func (p Phase) pausable() bool {
 	return p.abortable() || p == PhaseDraining
 }
 
+type RollbackCause string
+
+const (
+	CauseAborted            RollbackCause = "Aborted"
+	CauseAnalysisFailed     RollbackCause = "AnalysisFailed"
+	CauseCanaryMissing      RollbackCause = "CanaryMissing"
+	CauseProgressTimeout    RollbackCause = "ProgressTimeout"
+	CauseSuperseded         RollbackCause = "Superseded"
+	CauseWarmUpTimeout      RollbackCause = "WarmUpTimeout"
+	CauseStableWarmUpFailed RollbackCause = "StableWarmUpFailed"
+)
+
+func (c RollbackCause) Rejects() bool {
+	return c != CauseStableWarmUpFailed && c != CauseWarmUpTimeout
+}
+
 type Revision struct {
 	Deployment string
 	Version    string
@@ -87,8 +103,15 @@ type State struct {
 	// DisruptedAt is when the current hold for cold stable pods began.
 	DisruptedAt time.Time
 	ColdPods    []string
+	// StableHitRatePercent is the cache hit rate before DisruptedAt, or 0 if
+	// there was too little traffic to tell.
+	StableHitRatePercent int
 
-	Reason string
+	// Protected holds the marks last set on each Deployment.
+	Protected map[string]Protection
+
+	RollbackCause RollbackCause
+	Reason        string
 }
 
 type Event struct {

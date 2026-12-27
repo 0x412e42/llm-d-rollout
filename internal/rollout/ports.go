@@ -87,15 +87,15 @@ type Deployment struct {
 }
 
 type Pod struct {
-	Name     string
-	Class    Class
-	Ready    bool
-	Instance Instance
+	Instance
+	Class Class
+	Ready bool
 }
 
 // Instance identifies one life of a pod's cache.
 type Instance struct {
-	PodUID   string
+	Name     string
+	UID      string
 	Restarts int32
 }
 

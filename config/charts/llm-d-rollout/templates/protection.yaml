@@ -29,12 +29,12 @@ spec:
         request.operation != 'DELETE' ||
         !('deletion' in variables.protect) ||
         has(namespaceObject.metadata.deletionTimestamp)
-      message: this Deployment is the stable version of an InferenceCanary and serves its traffic
+      message: this Deployment is the stable version of an InferenceCanary; to delete it anyway, first remove the annotation rollout.llm-d.ai/protect
     - expression: >-
         request.operation != 'UPDATE' ||
         !('template' in variables.protect) ||
         object.spec.template == oldObject.spec.template
-      message: this Deployment is part of a running rollout; set spec.abort on the InferenceCanary before changing the pod template
+      message: this Deployment is stable or part of a running rollout; roll the change out as a new version, or first remove the annotation rollout.llm-d.ai/protect
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding

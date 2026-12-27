@@ -59,7 +59,8 @@ func TestSnapshotAssignsPodsByVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if pods := snapshot.Deployments["v1"].Pods; len(pods) != 1 || pods[0] != (rollout.Pod{Name: "a", Class: rollout.ClassStable, Ready: true}) {
+	want := rollout.Pod{Instance: rollout.Instance{Name: "a"}, Class: rollout.ClassStable, Ready: true}
+	if pods := snapshot.Deployments["v1"].Pods; len(pods) != 1 || pods[0] != want {
 		t.Errorf("v1 pods = %+v", pods)
 	}
 	if pods := snapshot.Deployments["v2"].Pods; len(pods) != 1 || pods[0].Class != rollout.ClassPending {
@@ -86,7 +87,7 @@ func TestInstanceCountsRestartsOfTheMainContainer(t *testing.T) {
 			p.Spec.Containers = []corev1.Container{{Name: "first"}, {Name: "second"}}
 			p.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "second", RestartCount: 2}, {Name: "first", RestartCount: 1}}
 			test.change(p)
-			if got, want := instance(p), (rollout.Instance{PodUID: "uid", Restarts: test.want}); got != want {
+			if got, want := instance(p), (rollout.Instance{Name: "a", UID: "uid", Restarts: test.want}); got != want {
 				t.Errorf("instance() = %+v, want %+v", got, want)
 			}
 		})

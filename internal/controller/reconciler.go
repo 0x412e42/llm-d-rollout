@@ -165,10 +165,13 @@ func (r *Reconciler) persist(ctx context.Context, canary *v1alpha1.InferenceCana
 }
 
 func setConditions(canary *v1alpha1.InferenceCanary, outcome rollout.Outcome, tickErr error) {
-	phase := outcome.State.Phase
+	phase, cause := outcome.State.Phase, outcome.State.RollbackCause
 	reason := string(phase)
-	if reason == "" {
+	switch {
+	case phase == rollout.PhaseInitializing:
 		reason = "Initializing"
+	case phase != rollout.PhaseStable && cause != "":
+		reason = string(cause)
 	}
 	set := func(kind string, status bool, reason, message string) {
 		value := metav1.ConditionFalse

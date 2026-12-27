@@ -70,7 +70,7 @@ func (d Deployments) Snapshot(ctx context.Context) (rollout.Snapshot, error) {
 }
 
 func (d Deployments) assign(snapshot *rollout.Snapshot, selectors map[string]labels.Selector, pod *corev1.Pod) {
-	observed := rollout.Pod{Name: pod.Name, Class: d.classOf(pod), Ready: isReady(pod), Instance: instance(pod)}
+	observed := rollout.Pod{Instance: instance(pod), Class: d.classOf(pod), Ready: isReady(pod)}
 	for name, selector := range selectors {
 		deployment := snapshot.Deployments[name]
 		if selector.Matches(labels.Set(pod.Labels)) && pod.Labels[d.VersionLabel] == deployment.Version {
@@ -172,13 +172,14 @@ func replicas(deployment *appsv1.Deployment) int {
 // instance ignores sidecars, because their restarts leave the model server's
 // cache intact.
 func instance(pod *corev1.Pod) rollout.Instance {
+	observed := rollout.Instance{Name: pod.Name, UID: string(pod.UID)}
 	main := mainContainer(pod)
 	for _, status := range pod.Status.ContainerStatuses {
 		if status.Name == main {
-			return rollout.Instance{PodUID: string(pod.UID), Restarts: status.RestartCount}
+			observed.Restarts = status.RestartCount
 		}
 	}
-	return rollout.Instance{PodUID: string(pod.UID)}
+	return observed
 }
 
 func mainContainer(pod *corev1.Pod) string {

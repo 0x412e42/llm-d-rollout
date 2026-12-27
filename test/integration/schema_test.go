@@ -20,8 +20,8 @@ func TestSchemaFillsDefaults(t *testing.T) {
 	if spec.ClassLabel != want {
 		t.Errorf("classLabel = %+v, want %+v", spec.ClassLabel, want)
 	}
-	if timeout := spec.StableDisruption.Timeout; timeout.Hours() != 24 {
-		t.Errorf("stableDisruption.timeout = %s, want 24h", timeout.Duration)
+	if timeout := spec.StableDisruption.Timeout; timeout.Hours() != 1 {
+		t.Errorf("stableDisruption.timeout = %s, want 1h", timeout.Duration)
 	}
 	if spec.Analysis.MinRequests != 20 || spec.ProgressTimeout.Minutes() != 30 {
 		t.Errorf("minRequests = %d, progressTimeout = %s; want 20 and 30m", spec.Analysis.MinRequests, spec.ProgressTimeout.Duration)
@@ -39,6 +39,7 @@ func TestSchemaKeepsExplicitZeros(t *testing.T) {
 	canary.Spec.Analysis = analysis
 	canary.Spec.Steps[2].Analyze.FailureLimit = new(int32(0))
 	canary.Spec.Promotion.ScaleDownDelay = &metav1.Duration{}
+	canary.Spec.StableDisruption.MinHitRatePercent = new(int32(0))
 	namespace.Create(canary)
 
 	spec := testkube.Get(namespace, testkube.CanaryName, &v1alpha1.InferenceCanary{}).Spec
@@ -51,6 +52,9 @@ func TestSchemaKeepsExplicitZeros(t *testing.T) {
 	}
 	if delay := spec.Promotion.ScaleDownDelay; delay == nil || delay.Duration != 0 {
 		t.Errorf("scaleDownDelay = %v, want 0s", delay)
+	}
+	if percent := spec.StableDisruption.MinHitRatePercent; percent == nil || *percent != 0 {
+		t.Errorf("minHitRatePercent = %v, want 0", percent)
 	}
 }
 

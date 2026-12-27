@@ -12,6 +12,7 @@ import (
 const (
 	reloadDelay = 40 * time.Second
 	warmUpTime  = 4 * time.Minute
+	warmHitRate = 0.8
 )
 
 var start = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -35,13 +36,16 @@ type pool struct {
 	compared     []int
 	deleted      []string
 	protected    map[string]Protection
-	coldSince    map[string]time.Time
 	effectErr    error
+
+	coldSince map[string]time.Time
+	// restartedHitRate is where the hit rate of restarted pods settles.
+	restartedHitRate float64
 }
 
 func newPool(t *testing.T) *pool {
 	p := &pool{t: t, now: start, routerUp: true, canaryITL: 0.01, requests: 100,
-		protected: map[string]Protection{}, coldSince: map[string]time.Time{}, deployments: map[string]*Deployment{
+		protected: map[string]Protection{}, coldSince: map[string]time.Time{}, restartedHitRate: warmHitRate, deployments: map[string]*Deployment{
 			"v1": {Name: "v1", Version: "1", Replicas: 3},
 			"v2": {Name: "v2", Version: "2"},
 		}}
@@ -57,7 +61,7 @@ func (p *pool) settle() {
 		for len(d.Pods) < d.Replicas {
 			p.nextPod++
 			name := fmt.Sprintf("%s-%d", d.Name, p.nextPod)
-			d.Pods = append(d.Pods, Pod{Name: name, Class: ClassPending, Ready: true, Instance: Instance{PodUID: name}})
+			d.Pods = append(d.Pods, Pod{Instance: Instance{Name: name, UID: name}, Class: ClassPending, Ready: true})
 		}
 		d.Pods = d.Pods[:d.Replicas]
 	}
@@ -158,7 +162,7 @@ func (p *pool) classOf(name string) Class {
 }
 
 func (p *pool) restart(pod *Pod) {
-	pod.Instance.Restarts++
+	pod.Restarts++
 	p.coldSince[pod.Name] = p.now
 }
 
@@ -179,29 +183,33 @@ func (p *pool) Compare(context.Context, Subject, Subject, time.Duration) (Compar
 }
 
 func (p *pool) Warm(_ context.Context, subject Subject, window time.Duration, windows int) ([]CacheSample, error) {
-	coldSince := p.writtenAt
-	if p.classOf(subject.Pods[0]) == ClassStable {
-		coldSince = time.Time{}
-		for _, pod := range subject.Pods {
-			since, cold := p.coldSince[pod]
-			if !cold {
-				p.t.Errorf("the hit rate of %s, which never restarted, is taken into account", pod)
-			}
-			if since.After(coldSince) {
-				coldSince = since
-			}
-		}
-	}
 	samples := make([]CacheSample, windows)
 	for i := range samples {
-		age := p.now.Add(-time.Duration(windows-1-i) * window).Sub(coldSince)
-		rate := 0.8 * min(1, max(0, float64(age)/float64(warmUpTime)))
+		at := p.now.Add(-time.Duration(windows-1-i) * window)
+		total := 0.0
+		for _, pod := range subject.Pods {
+			total += p.hitRate(pod, at)
+		}
+		rate := total / float64(len(subject.Pods))
 		if p.neverWarm {
 			rate = float64(i%2) * 0.5
 		}
 		samples[i] = CacheSample{Requests: p.requests, HitRate: rate}
 	}
 	return samples, nil
+}
+
+func (p *pool) hitRate(pod string, at time.Time) float64 {
+	warmed := func(since time.Time) float64 {
+		return min(1, max(0, float64(at.Sub(since))/float64(warmUpTime)))
+	}
+	if p.classOf(pod) == ClassCanary {
+		return warmHitRate * warmed(p.writtenAt)
+	}
+	if since, restarted := p.coldSince[pod]; restarted && at.After(since) {
+		return p.restartedHitRate * warmed(since)
+	}
+	return warmHitRate
 }
 
 func testSpec() Spec {
@@ -224,6 +232,7 @@ func testSpec() Spec {
 		Limits: Limits{
 			ITLIncreasePercent: 20, TTFTIncreasePercent: 20, ErrorRateIncreasePercent: 5,
 			OverflowPercent: 5, ShareGapPercent: 10, WarmUpTolerancePercent: 5, MinRequests: 20,
+			MinHitRatePercent: 80,
 		},
 	}
 }
@@ -363,15 +372,15 @@ func TestRollbackTriggers(t *testing.T) {
 		name   string
 		phase  Phase
 		change func(*run)
-		reason string
+		cause  RollbackCause
 	}{
-		{"abort", PhaseProgressing, func(r *run) { r.spec.Abort = true }, "Aborted"},
-		{"abort_with_broken_spec", PhaseProgressing, func(r *run) { r.spec.Abort, r.spec.StableReplicas = true, 0 }, "Aborted"},
-		{"abort_while_scaling_up", PhaseScalingUp, func(r *run) { r.spec.Abort = true }, "Aborted"},
-		{"new_canary", PhaseProgressing, func(r *run) { r.spec.CanaryDeployment = "v3" }, "Superseded"},
-		{"canary_template_changed", PhaseProgressing, func(r *run) { r.pool.deployments["v2"].Version = "2b" }, "Superseded"},
-		{"canary_deleted", PhaseProgressing, func(r *run) { delete(r.pool.deployments, "v2") }, "CanaryMissing"},
-		{"cache_never_settles", PhaseProgressing, func(r *run) { r.pool.neverWarm = true }, "WarmUpTimeout"},
+		{"abort", PhaseProgressing, func(r *run) { r.spec.Abort = true }, CauseAborted},
+		{"abort_with_broken_spec", PhaseProgressing, func(r *run) { r.spec.Abort, r.spec.StableReplicas = true, 0 }, CauseAborted},
+		{"abort_while_scaling_up", PhaseScalingUp, func(r *run) { r.spec.Abort = true }, CauseAborted},
+		{"new_canary", PhaseProgressing, func(r *run) { r.spec.CanaryDeployment = "v3" }, CauseSuperseded},
+		{"canary_template_changed", PhaseProgressing, func(r *run) { r.pool.deployments["v2"].Version = "2b" }, CauseSuperseded},
+		{"canary_deleted", PhaseProgressing, func(r *run) { delete(r.pool.deployments, "v2") }, CauseCanaryMissing},
+		{"cache_never_settles", PhaseProgressing, func(r *run) { r.pool.neverWarm = true }, CauseWarmUpTimeout},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -379,8 +388,8 @@ func TestRollbackTriggers(t *testing.T) {
 			r.until(inPhase(test.phase))
 			test.change(r)
 			r.until(inPhase(PhaseRolledBack))
-			if !slices.Contains(r.events, test.reason) {
-				t.Errorf("events %v do not contain %s", r.events, test.reason)
+			if r.state.RollbackCause != test.cause {
+				t.Errorf("cause = %s, want %s", r.state.RollbackCause, test.cause)
 			}
 		})
 	}
@@ -503,11 +512,103 @@ func TestColdStablePodsRollBackAfterTheTimeout(t *testing.T) {
 	r.pool.restart(&r.pool.deployments["v1"].Pods[0])
 	disruptedAt := r.pool.now
 	r.until(inPhase(PhaseRolledBack))
-	if !slices.Contains(r.events, "StableDisruptionTimeout") {
-		t.Errorf("events = %v, want StableDisruptionTimeout", r.events)
+	if r.state.RollbackCause != CauseStableWarmUpFailed {
+		t.Errorf("cause = %s, want %s", r.state.RollbackCause, CauseStableWarmUpFailed)
 	}
 	if held := r.pool.now.Sub(disruptedAt); held < r.spec.DisruptionTimeout {
 		t.Errorf("rolled back after %s, want %s", held, r.spec.DisruptionTimeout)
+	}
+}
+
+func TestVersionIsRetriedByHandAfterStableStayedCold(t *testing.T) {
+	r := &run{pool: newPool(t), spec: testSpec()}
+	r.until(func(s State) bool { return s.Step == 3 })
+	r.pool.requests = 1
+	r.pool.restart(&r.pool.deployments["v1"].Pods[0])
+	r.until(inPhase(PhaseRolledBack))
+	r.pool.requests = 100
+	assertRetriedOnlyByHand(t, r, CauseStableWarmUpFailed)
+}
+
+func TestVersionIsRetriedByHandAfterWarmUpTimeout(t *testing.T) {
+	r := &run{pool: newPool(t), spec: testSpec()}
+	r.pool.neverWarm = true
+	r.until(inPhase(PhaseRolledBack))
+	r.pool.neverWarm = false
+	assertRetriedOnlyByHand(t, r, CauseWarmUpTimeout)
+}
+
+func assertRetriedOnlyByHand(t *testing.T, r *run, cause RollbackCause) {
+	t.Helper()
+	later := r.pool.now.Add(time.Hour)
+	r.until(func(State) bool { return r.pool.now.After(later) })
+	if r.state.Phase != PhaseRolledBack || r.state.RollbackCause != cause || r.state.Rejected != nil {
+		t.Fatalf("phase = %s, cause = %s, rejected = %v; want RolledBack with cause %s and no rejection",
+			r.state.Phase, r.state.RollbackCause, r.state.Rejected, cause)
+	}
+	r.spec.CanaryDeployment = "v1"
+	r.until(inPhase(PhaseStable))
+	r.spec.CanaryDeployment = "v2"
+	r.until(promoted)
+}
+
+func TestRollbackCauseRejects(t *testing.T) {
+	tests := map[RollbackCause]bool{
+		CauseAborted:            true,
+		CauseAnalysisFailed:     true,
+		CauseCanaryMissing:      true,
+		CauseProgressTimeout:    true,
+		CauseSuperseded:         true,
+		CauseWarmUpTimeout:      false,
+		CauseStableWarmUpFailed: false,
+	}
+	for cause, want := range tests {
+		t.Run(string(cause), func(t *testing.T) {
+			if got := cause.Rejects(); got != want {
+				t.Errorf("Rejects() = %t, want %t", got, want)
+			}
+		})
+	}
+}
+
+func TestFailedAnalysisIsNotRetriedByHand(t *testing.T) {
+	r := &run{pool: newPool(t), spec: testSpec()}
+	r.pool.canaryITL = 0.05
+	r.until(inPhase(PhaseRolledBack))
+	r.spec.CanaryDeployment = "v1"
+	r.until(inPhase(PhaseStable))
+	r.spec.CanaryDeployment = "v2"
+	if outcome := r.tick(); outcome.State.Phase.Active() {
+		t.Errorf("rejected version restarted in phase %s", outcome.State.Phase)
+	}
+}
+
+func TestRestartedPodsMustReachTheHitRateOfWarmOnes(t *testing.T) {
+	tests := []struct {
+		name       string
+		restarted  int
+		minPercent int
+		want       Phase
+	}{
+		{"one_restarted", 1, 80, PhaseRolledBack},
+		{"all_restarted", 3, 80, PhaseRolledBack},
+		{"lower_limit", 1, 30, PhaseStable},
+		{"lower_limit_all_restarted", 3, 30, PhaseStable},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			r := &run{pool: newPool(t), spec: testSpec()}
+			r.spec.Limits.MinHitRatePercent = test.minPercent
+			r.until(func(s State) bool { return s.Step == 3 })
+			r.pool.restartedHitRate = warmHitRate / 2
+			for i := range test.restarted {
+				r.pool.restart(&r.pool.deployments["v1"].Pods[i])
+			}
+			r.until(func(s State) bool { return !s.Phase.Active() })
+			if r.state.Phase != test.want {
+				t.Errorf("phase = %s, want %s; events %v", r.state.Phase, test.want, r.events)
+			}
+		})
 	}
 }
 
@@ -528,11 +629,14 @@ func TestRestartWhilePausedHoldsAfterResuming(t *testing.T) {
 	r.until(func(s State) bool { return s.Step == 2 })
 	r.spec.Paused = true
 	r.until(func(s State) bool { return !s.PausedAt.IsZero() })
+	r.pool.now = r.pool.now.Add(time.Hour)
 	r.pool.restart(&r.pool.deployments["v1"].Pods[0])
+	r.until(func(s State) bool { return !s.DisruptedAt.IsZero() })
+	r.pool.now = r.pool.now.Add(time.Minute)
 	r.spec.Paused = false
 	r.until(func(s State) bool { return s.PausedAt.IsZero() })
-	if r.state.DisruptedAt.IsZero() {
-		t.Error("the rollout continued with a cold stable pod")
+	if !r.state.DisruptedAt.Equal(r.pool.now) {
+		t.Errorf("the hold began at %v, want the moment of resuming %v", r.state.DisruptedAt, r.pool.now)
 	}
 	r.until(promoted)
 }
@@ -567,14 +671,32 @@ func TestProtectionFollowsTheRollout(t *testing.T) {
 			t.Errorf("phase %s: protected = %+v, want v1 %+v and v2 %+v", r.state.Phase, r.pool.protected, v1, v2)
 		}
 	}
+	none, template, all := Protection{}, Protection{TemplateChange: true}, Protection{Deletion: true, TemplateChange: true}
 	r.until(inPhase(PhaseStable))
-	assert(Protection{Deletion: true}, Protection{})
+	assert(all, none)
 	r.until(inPhase(PhaseProgressing))
-	assert(Protection{Deletion: true, TemplateChange: true}, Protection{TemplateChange: true})
+	assert(all, template)
 	r.until(inPhase(PhaseDraining))
-	assert(Protection{TemplateChange: true}, Protection{Deletion: true, TemplateChange: true})
+	assert(template, all)
 	r.until(promoted)
-	assert(Protection{}, Protection{Deletion: true})
+	assert(none, all)
+}
+
+func TestRemovedProtectionReturnsWithTheNextRollout(t *testing.T) {
+	r := &run{pool: newPool(t), spec: testSpec()}
+	r.spec.CanaryDeployment = "v1"
+	r.until(func(s State) bool { return len(s.Protected) > 0 })
+	delete(r.pool.protected, "v1")
+	later := r.pool.now.Add(time.Hour)
+	r.until(func(State) bool { return r.pool.now.After(later) })
+	if _, protected := r.pool.protected["v1"]; protected {
+		t.Error("a mark removed by hand was set again")
+	}
+	r.spec.CanaryDeployment = "v2"
+	r.until(inPhase(PhaseProgressing))
+	if _, protected := r.pool.protected["v1"]; !protected {
+		t.Error("stable is not protected during the next rollout")
+	}
 }
 
 func countOf(events []string, reason string) int {

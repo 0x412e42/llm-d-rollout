@@ -16,10 +16,10 @@ eppConfigMaps: []
 # Allows deleting replaced Deployments, which promotion.keepHistory needs.
 pruneHistory: false
 
-# Rejects changes that would disturb a rollout: deleting the stable Deployment,
-# and editing the pod template of a Deployment while it is part of a rollout.
-# Recommended for production. Needs Kubernetes 1.30 and permission to create
-# cluster-scoped resources.
+# Rejects changes that bypass or disturb a rollout: deleting the stable
+# Deployment or editing its pod template, and editing the pod template of any
+# Deployment while it is part of a rollout. Recommended for production. Needs
+# Kubernetes 1.30 and permission to create cluster-scoped resources.
 protectDeployments: false
 
 # Replicas above 1 stand by until the leader is gone.

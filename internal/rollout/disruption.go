@@ -3,52 +3,21 @@ package rollout
 import (
 	"context"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
 )
 
-// holdWhileDisrupted stops the rollout while a stable pod has a cold cache,
-// because the comparison would favor the canary.
-func (t *tick) holdWhileDisrupted(ctx context.Context) (bool, error) {
+func (t *tick) detectColdPods(ctx context.Context) error {
 	stable := t.snapshot.Deployments[t.state.Stable.Deployment]
-	t.detectColdPods(stable)
-	if t.state.DisruptedAt.IsZero() {
-		return false, nil
-	}
-	deadline := t.state.DisruptedAt.Add(t.spec.DisruptionTimeout)
-	if !t.now.Before(deadline) {
-		t.rollBack("StableDisruptionTimeout", fmt.Sprintf("the restarted stable pods did not warm up within %s", t.spec.DisruptionTimeout))
-		return true, nil
-	}
-	// Earlier windows would include the cache from before the restart.
-	observable := t.state.StableSince.Add(t.spec.plateauTime())
-	if t.now.Before(observable) {
-		t.waitForColdPods(earlier(observable, deadline))
-		return true, nil
-	}
-	warm, err := t.coldPodsWarmedUp(ctx, stable)
-	if err != nil {
-		return true, err
-	}
-	if !warm {
-		t.waitForColdPods(earlier(t.now.Add(idleInterval), deadline))
-		return true, nil
-	}
-	t.endDisruption()
-	return true, nil
-}
-
-func (t *tick) detectColdPods(stable Deployment) {
 	// A rollout started by an older controller has no known instances.
 	if len(t.state.StableInstances) == 0 {
 		t.state.StableInstances = stable.readyInstances()
-		return
+		return nil
 	}
 	var cold, restarted []string
-	var instances []Instance
 	for _, pod := range stable.Pods {
-		instances = append(instances, pod.Instance)
 		known := slices.Contains(t.state.StableInstances, pod.Instance)
 		if !known {
 			restarted = append(restarted, pod.Name)
@@ -59,26 +28,120 @@ func (t *tick) detectColdPods(stable Deployment) {
 	}
 	t.state.ColdPods = cold
 	if len(restarted) == 0 {
-		return
+		return nil
 	}
-	t.state.StableInstances = instances
-	t.state.StableSince = t.now
-	if t.state.DisruptedAt.IsZero() {
-		t.state.DisruptedAt = t.now
-	}
-	t.warn("StableDisrupted", "stable pods started with a cold cache: "+strings.Join(restarted, ", "))
+	return t.recordDisruption(ctx, stable, restarted)
 }
 
-func (t *tick) coldPodsWarmedUp(ctx context.Context, stable Deployment) (bool, error) {
+func (t *tick) recordDisruption(ctx context.Context, stable Deployment, restarted []string) error {
+	if t.state.DisruptedAt.IsZero() {
+		if err := t.recordStableHitRate(ctx, stable.Version); err != nil {
+			return err
+		}
+		t.state.DisruptedAt = t.now
+	}
+	t.state.StableInstances = nil
+	for _, pod := range stable.Pods {
+		t.state.StableInstances = append(t.state.StableInstances, pod.Instance)
+	}
+	t.state.StableSince = t.now
+	t.warn("StableDisrupted", "stable pods started with a cold cache: "+strings.Join(restarted, ", "))
+	return nil
+}
+
+// recordStableHitRate keeps the hit rate from before the disruption, in case no
+// warm stable pod is left to compare with.
+func (t *tick) recordStableHitRate(ctx context.Context, version string) error {
+	subject := Subject{Version: version}
+	for _, instance := range t.state.StableInstances {
+		subject.Pods = append(subject.Pods, instance.Name)
+	}
+	hitRate, _, err := t.averageHitRate(ctx, subject)
+	t.state.StableHitRatePercent = int(math.Round(100 * hitRate))
+	return err
+}
+
+// waitForWarmStable holds the rollout, because a cold stable cache makes the
+// comparison favor the canary.
+func (t *tick) waitForWarmStable(ctx context.Context) error {
+	deadline := t.state.DisruptedAt.Add(t.spec.DisruptionTimeout)
+	coldPods := strings.Join(t.state.ColdPods, ", ")
+	if !t.now.Before(deadline) {
+		t.rollBack(CauseStableWarmUpFailed, fmt.Sprintf("stable pods did not warm up within %s: %s", t.spec.DisruptionTimeout, coldPods))
+		return nil
+	}
+	target := "stable pods to warm up: " + coldPods
+	// Earlier windows would include the cache from before the restart.
+	observable := t.state.StableSince.Add(t.spec.plateauTime())
+	if t.now.Before(observable) {
+		t.waitUntil(earlier(observable, deadline), target)
+		return nil
+	}
+	warm, err := t.coldPodsWarmedUp(ctx)
+	if err != nil {
+		return err
+	}
+	if !warm {
+		t.waitUntil(earlier(t.now.Add(idleInterval), deadline), target)
+		return nil
+	}
+	t.endDisruption()
+	return nil
+}
+
+func (t *tick) coldPodsWarmedUp(ctx context.Context) (bool, error) {
 	if len(t.state.ColdPods) == 0 {
 		return true, nil
 	}
-	_, settled, err := t.settledHitRate(ctx, Subject{Version: stable.Version, Pods: t.state.ColdPods})
-	return settled, err
+	required, err := t.requiredHitRate(ctx)
+	if err != nil {
+		return false, err
+	}
+	// Each pod is checked alone, or a warm one could hide a cold one.
+	for _, pod := range t.state.ColdPods {
+		hitRate, settled, err := t.settledHitRate(ctx, Subject{Version: t.state.Stable.Version, Pods: []string{pod}})
+		if err != nil || !settled || hitRate < required {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
-func (t *tick) waitForColdPods(next time.Time) {
-	t.waitUntil(next, "stable pods to warm up: "+strings.Join(t.state.ColdPods, ", "))
+func (t *tick) requiredHitRate(ctx context.Context) (float64, error) {
+	warm := Subject{Version: t.state.Stable.Version}
+	for _, pod := range t.snapshot.Deployments[t.state.Stable.Deployment].Pods {
+		if pod.Ready && !slices.Contains(t.state.ColdPods, pod.Name) {
+			warm.Pods = append(warm.Pods, pod.Name)
+		}
+	}
+	reference, known, err := t.averageHitRate(ctx, warm)
+	if err != nil {
+		return 0, err
+	}
+	if !known {
+		reference = float64(t.state.StableHitRatePercent) / 100
+	}
+	return reference * float64(t.spec.Limits.MinHitRatePercent) / 100, nil
+}
+
+// averageHitRate is unknown when subject served too few requests.
+func (t *tick) averageHitRate(ctx context.Context, subject Subject) (hitRate float64, known bool, err error) {
+	if len(subject.Pods) == 0 {
+		return 0, false, nil
+	}
+	samples, err := t.cacheSamples(ctx, subject)
+	if err != nil {
+		return 0, false, err
+	}
+	requests, hits := 0.0, 0.0
+	for _, sample := range samples {
+		requests += sample.Requests
+		hits += sample.Requests * sample.HitRate
+	}
+	if requests < float64(t.spec.Limits.MinRequests) {
+		return 0, false, nil
+	}
+	return hits / requests, true, nil
 }
 
 func (t *tick) endDisruption() {

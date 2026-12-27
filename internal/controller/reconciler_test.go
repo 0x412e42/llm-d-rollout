@@ -142,6 +142,27 @@ func TestMismatchedVersionLabelDegrades(t *testing.T) {
 	}
 }
 
+func TestProgressingReasonExplainsTheRollback(t *testing.T) {
+	tests := map[string]struct {
+		state rollout.State
+		want  string
+	}{
+		"rolled_back":           {rollout.State{Phase: rollout.PhaseRolledBack, RollbackCause: rollout.CauseAnalysisFailed}, "AnalysisFailed"},
+		"cause_not_recorded":    {rollout.State{Phase: rollout.PhaseRolledBack}, "RolledBack"},
+		"stable_since_rollback": {rollout.State{Phase: rollout.PhaseStable, RollbackCause: rollout.CauseAnalysisFailed}, "Stable"},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			canary := &v1alpha1.InferenceCanary{}
+			setConditions(canary, rollout.Outcome{State: test.state}, nil)
+			progressing := meta.FindStatusCondition(canary.Status.Conditions, conditionProgressing)
+			if progressing.Status != metav1.ConditionFalse || progressing.Reason != test.want {
+				t.Errorf("Progressing = %s with reason %s, want False with %s", progressing.Status, progressing.Reason, test.want)
+			}
+		})
+	}
+}
+
 func TestStatusRoundTripKeepsState(t *testing.T) {
 	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	share := 0.125
@@ -150,8 +171,11 @@ func TestStatusRoundTripKeepsState(t *testing.T) {
 		Canary: &rollout.Revision{Deployment: "b", Version: "2"}, Previous: &rollout.Revision{Deployment: "c", Version: "3"},
 		Rejected: &rollout.Revision{Deployment: "d", Version: "4"}, History: []rollout.Revision{{Deployment: "e", Version: "5"}},
 		Step: 1, StepsHash: "h", StepStartedAt: at, AppliedPercent: 10, AckedAt: at, WarmedAt: at, SwitchedAt: at, PausedAt: at,
-		LastSampleAt: at, Samples: 3, Failures: 2, Inconclusive: 1, ObservedShare: &share, Reason: "r",
-		StableInstances: []rollout.Instance{{PodUID: "u", Restarts: 1}}, StableSince: at, DisruptedAt: at, ColdPods: []string{"p"},
+		LastSampleAt: at, Samples: 3, Failures: 2, Inconclusive: 1, ObservedShare: &share,
+		RollbackCause: rollout.CauseAborted, Reason: "r",
+		StableInstances: []rollout.Instance{{Name: "p", UID: "u", Restarts: 1}}, StableSince: at,
+		DisruptedAt: at, ColdPods: []string{"p"}, StableHitRatePercent: 60,
+		Protected: map[string]rollout.Protection{"a": {Deletion: true, TemplateChange: true}},
 	}
 	value := reflect.ValueOf(want)
 	for i := range value.NumField() {

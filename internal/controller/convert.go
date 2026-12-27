@@ -27,6 +27,7 @@ func toSpec(in v1alpha1.InferenceCanarySpec) rollout.Spec {
 			OverflowPercent:          int(ptr.Deref(in.Analysis.MaxOverflowPercent, 0)),
 			ShareGapPercent:          int(ptr.Deref(in.Analysis.MaxShareGapPercent, 0)),
 			WarmUpTolerancePercent:   int(ptr.Deref(in.Analysis.WarmUpTolerancePercent, 0)),
+			MinHitRatePercent:        int(ptr.Deref(in.StableDisruption.MinHitRatePercent, 0)),
 			MinRequests:              int(in.Analysis.MinRequests),
 		},
 		Paused: in.Paused,
@@ -92,11 +93,18 @@ func toState(in v1alpha1.InferenceCanaryStatus) rollout.State {
 		Samples:        int(in.Samples.Completed),
 		Failures:       int(in.Samples.Failed),
 		Inconclusive:   int(in.Samples.Inconclusive),
+		RollbackCause:  rollout.RollbackCause(in.RollbackCause),
 		Reason:         in.Reason,
 
-		StableSince: toTime(in.StableSince),
-		DisruptedAt: toTime(in.DisruptedAt),
-		ColdPods:    slices.Clone(in.ColdPods),
+		StableSince:          toTime(in.StableSince),
+		DisruptedAt:          toTime(in.DisruptedAt),
+		ColdPods:             slices.Clone(in.ColdPods),
+		StableHitRatePercent: int(in.StableHitRatePercent),
+
+		Protected: map[string]rollout.Protection{},
+	}
+	for deployment, protection := range in.Protected {
+		state.Protected[deployment] = rollout.Protection(protection)
 	}
 	for _, instance := range in.StableInstances {
 		state.StableInstances = append(state.StableInstances, rollout.Instance(instance))
@@ -130,10 +138,16 @@ func applyState(state rollout.State, out *v1alpha1.InferenceCanaryStatus) {
 		Failed:       int32(state.Failures),
 		Inconclusive: int32(state.Inconclusive),
 	}
+	out.RollbackCause = string(state.RollbackCause)
 	out.Reason = state.Reason
 	out.StableSince = fromTime(state.StableSince)
 	out.DisruptedAt = fromTime(state.DisruptedAt)
 	out.ColdPods = slices.Clone(state.ColdPods)
+	out.StableHitRatePercent = int32(state.StableHitRatePercent)
+	out.Protected = map[string]v1alpha1.ProtectionStatus{}
+	for deployment, protection := range state.Protected {
+		out.Protected[deployment] = v1alpha1.ProtectionStatus(protection)
+	}
 	out.StableInstances = nil
 	for _, instance := range state.StableInstances {
 		out.StableInstances = append(out.StableInstances, v1alpha1.PodInstance(instance))

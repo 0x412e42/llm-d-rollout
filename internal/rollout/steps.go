@@ -85,7 +85,7 @@ func (t *tick) setWeight(ctx context.Context, step SetWeight) error {
 func (t *tick) warmUp(ctx context.Context, step WarmUp) error {
 	deadline := t.state.StepStartedAt.Add(step.Timeout)
 	if !t.now.Before(deadline) {
-		t.rollBack("WarmUpTimeout", fmt.Sprintf("the canary hit rate did not plateau within %s", step.Timeout))
+		t.rollBack(CauseWarmUpTimeout, fmt.Sprintf("the canary hit rate did not plateau within %s", step.Timeout))
 		return nil
 	}
 	// Earlier windows would include the plateau of the previous share.
@@ -111,14 +111,19 @@ func (t *tick) warmUp(ctx context.Context, step WarmUp) error {
 }
 
 func (t *tick) settledHitRate(ctx context.Context, subject Subject) (hitRate float64, settled bool, err error) {
-	samples, err := t.Metrics.Warm(ctx, subject, t.spec.Window, WarmUpWindows)
-	if err != nil {
-		return 0, false, fmt.Errorf("read hit rate of version %s: %w", subject.Version, err)
-	}
-	if !plateaued(samples, t.spec.Limits) {
-		return 0, false, nil
+	samples, err := t.cacheSamples(ctx, subject)
+	if err != nil || !plateaued(samples, t.spec.Limits) {
+		return 0, false, err
 	}
 	return samples[len(samples)-1].HitRate, true, nil
+}
+
+func (t *tick) cacheSamples(ctx context.Context, subject Subject) ([]CacheSample, error) {
+	samples, err := t.Metrics.Warm(ctx, subject, t.spec.Window, WarmUpWindows)
+	if err != nil {
+		return nil, fmt.Errorf("read hit rate of version %s: %w", subject.Version, err)
+	}
+	return samples, nil
 }
 
 func (t *tick) analyze(ctx context.Context, step Analyze) error {
@@ -157,7 +162,7 @@ func (t *tick) analyze(ctx context.Context, step Analyze) error {
 	}
 	switch {
 	case t.state.Failures > step.FailureLimit:
-		t.rollBack("AnalysisFailed", detail)
+		t.rollBack(CauseAnalysisFailed, detail)
 	case t.state.Samples >= step.Count:
 		message := fmt.Sprintf("check %s passed with %d of %d samples failed", step.Check, t.state.Failures, t.state.Samples)
 		t.enterStep(t.state.Step + 1)

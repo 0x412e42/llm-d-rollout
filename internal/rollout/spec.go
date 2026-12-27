@@ -68,7 +68,10 @@ type Limits struct {
 	OverflowPercent          int
 	ShareGapPercent          int
 	WarmUpTolerancePercent   int
-	MinRequests              int
+	// MinHitRatePercent is what a restarted stable pod must reach, relative to
+	// the hit rate of warm ones.
+	MinHitRatePercent int
+	MinRequests       int
 }
 
 func (s Spec) Validate() error {

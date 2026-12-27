@@ -74,11 +74,17 @@ type InferenceCanarySpec struct {
 // StableDisruption covers stable pods that start or restart during a rollout.
 // The rollout holds until their cache is warm.
 type StableDisruption struct {
-	// Timeout rolls back when the pods have not warmed up. The default covers
-	// a day's quiet hours.
-	// +kubebuilder:default="24h"
+	// Timeout rolls back when the pods have not warmed up.
+	// +kubebuilder:default="1h"
 	// +optional
 	Timeout metav1.Duration `json:"timeout,omitzero"`
+	// MinHitRatePercent is the cache hit rate each of the pods must reach,
+	// relative to the stable pods that kept running, or to stable before the
+	// disruption if none did. 0 only waits for a plateau.
+	// +kubebuilder:default=80
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=100
+	MinHitRatePercent *int32 `json:"minHitRatePercent,omitempty"`
 }
 
 type EPPReference struct {
@@ -231,14 +237,19 @@ type InferenceCanaryStatus struct {
 	ObservedGeneration int64  `json:"observedGeneration,omitempty"`
 	Phase              string `json:"phase,omitempty"`
 	Message            string `json:"message,omitempty"`
-	// Reason explains the last rollback.
+	// RollbackCause is why the last rollback happened: Aborted, AnalysisFailed,
+	// CanaryMissing, ProgressTimeout, Superseded, WarmUpTimeout, or
+	// StableWarmUpFailed.
+	RollbackCause string `json:"rollbackCause,omitempty"`
+	// Reason describes the last rollback in detail.
 	Reason string `json:"reason,omitempty"`
 
 	Stable   *RevisionStatus `json:"stable,omitempty"`
 	Canary   *RevisionStatus `json:"canary,omitempty"`
 	Previous *RevisionStatus `json:"previous,omitempty"`
 	// Rejected is the last rolled-back version. It is not retried until its
-	// version label or the deploymentRef changes.
+	// version label or the deploymentRef changes. The causes StableWarmUpFailed
+	// and WarmUpTimeout reject nothing.
 	Rejected *RevisionStatus  `json:"rejected,omitempty"`
 	History  []RevisionStatus `json:"history,omitempty"`
 
@@ -265,6 +276,12 @@ type InferenceCanaryStatus struct {
 	// DisruptedAt is when the rollout began to wait for ColdPods.
 	DisruptedAt *metav1.Time `json:"disruptedAt,omitempty"`
 	ColdPods    []string     `json:"coldPods,omitempty"`
+	// StableHitRatePercent is the cache hit rate before DisruptedAt.
+	StableHitRatePercent int32 `json:"stableHitRatePercent,omitempty"`
+
+	// Protected holds the marks last set on each Deployment. A mark that was
+	// removed by hand is not set again until the next rollout.
+	Protected map[string]ProtectionStatus `json:"protected,omitempty"`
 
 	Samples SampleStatus `json:"samples,omitempty"`
 
@@ -274,11 +291,16 @@ type InferenceCanaryStatus struct {
 }
 
 type PodInstance struct {
-	PodUID string `json:"podUID"`
-	Restarts int32 `json:"restarts"`
+	Name     string `json:"name"`
+	UID      string `json:"uid"`
+	Restarts int32  `json:"restarts"`
 }
 
-// SampleStatus covers the current step.
+type ProtectionStatus struct {
+	Deletion       bool `json:"deletion,omitempty"`
+	TemplateChange bool `json:"templateChange,omitempty"`
+}
+
 type SampleStatus struct {
 	LastAt       *metav1.Time `json:"lastAt,omitempty"`
 	Completed    int32        `json:"completed,omitempty"`
