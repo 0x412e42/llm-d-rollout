@@ -41,11 +41,13 @@ type pool struct {
 	coldSince map[string]time.Time
 	// restartedHitRate is where the hit rate of restarted pods settles.
 	restartedHitRate float64
+	// canaryHitRate is where the hit rate of the canary settles.
+	canaryHitRate float64
 }
 
 func newPool(t *testing.T) *pool {
 	p := &pool{t: t, now: start, routerUp: true, canaryITL: 0.01, requests: 100,
-		protected: map[string]Protection{}, coldSince: map[string]time.Time{}, restartedHitRate: warmHitRate, deployments: map[string]*Deployment{
+		protected: map[string]Protection{}, coldSince: map[string]time.Time{}, restartedHitRate: warmHitRate, canaryHitRate: warmHitRate, deployments: map[string]*Deployment{
 			"v1": {Name: "v1", Version: "1", Replicas: 3},
 			"v2": {Name: "v2", Version: "2"},
 		}}
@@ -183,6 +185,10 @@ func (p *pool) Compare(context.Context, Subject, Subject, time.Duration) (Compar
 }
 
 func (p *pool) Warm(_ context.Context, subject Subject, window time.Duration, windows int) ([]CacheSample, error) {
+	requests := p.requests
+	if p.share("v"+subject.Version) == 0 {
+		requests = 0
+	}
 	samples := make([]CacheSample, windows)
 	for i := range samples {
 		at := p.now.Add(-time.Duration(windows-1-i) * window)
@@ -194,7 +200,7 @@ func (p *pool) Warm(_ context.Context, subject Subject, window time.Duration, wi
 		if p.neverWarm {
 			rate = float64(i%2) * 0.5
 		}
-		samples[i] = CacheSample{Requests: p.requests, HitRate: rate}
+		samples[i] = CacheSample{Requests: requests, HitRate: rate}
 	}
 	return samples, nil
 }
@@ -204,7 +210,7 @@ func (p *pool) hitRate(pod string, at time.Time) float64 {
 		return min(1, max(0, float64(at.Sub(since))/float64(warmUpTime)))
 	}
 	if p.classOf(pod) == ClassCanary {
-		return warmHitRate * warmed(p.writtenAt)
+		return p.canaryHitRate * warmed(p.writtenAt)
 	}
 	if since, restarted := p.coldSince[pod]; restarted && at.After(since) {
 		return p.restartedHitRate * warmed(since)
@@ -219,10 +225,10 @@ func testSpec() Spec {
 		Steps: []Step{
 			{SetWeight: &SetWeight{Percent: 10, CanaryReplicas: 1}},
 			{Analyze: &Analyze{Check: CheckHealth, Interval: 30 * time.Second, Count: 3, FailureLimit: 1}},
-			{WarmUp: &WarmUp{Interval: 15 * time.Second, Timeout: 15 * time.Minute}},
+			{WarmUp: &WarmUp{Interval: 15 * time.Second, Timeout: 15 * time.Minute, MinHitRatePercent: 80}},
 			{Analyze: &Analyze{Check: CheckLatency, Interval: 30 * time.Second, Count: 3}},
 			{SetWeight: &SetWeight{Percent: 50, CanaryReplicas: 2}},
-			{WarmUp: &WarmUp{Interval: 15 * time.Second, Timeout: 15 * time.Minute}},
+			{WarmUp: &WarmUp{Interval: 15 * time.Second, Timeout: 15 * time.Minute, MinHitRatePercent: 80}},
 			{Analyze: &Analyze{Check: CheckLatency, Interval: 30 * time.Second, Count: 3}},
 		},
 		ScaleDownDelay:    5 * time.Minute,
@@ -536,6 +542,64 @@ func TestVersionIsRetriedByHandAfterWarmUpTimeout(t *testing.T) {
 	r.until(inPhase(PhaseRolledBack))
 	r.pool.neverWarm = false
 	assertRetriedOnlyByHand(t, r, CauseWarmUpTimeout)
+}
+
+func TestCanaryBelowTheHitRateOfStableIsHeldThenRolledBack(t *testing.T) {
+	r := &run{pool: newPool(t), spec: testSpec()}
+	r.pool.canaryHitRate = warmHitRate / 2
+	r.until(func(s State) bool { return s.BelowStableHitRate })
+	if r.state.Step != 2 || r.state.AppliedPercent != 10 {
+		t.Errorf("held at step %d with %d%%, want step 2 with 10%%", r.state.Step, r.state.AppliedPercent)
+	}
+	stepStartedAt := r.state.StepStartedAt
+	r.until(inPhase(PhaseRolledBack))
+	if held := r.pool.now.Sub(stepStartedAt); held < r.spec.Steps[2].WarmUp.Timeout {
+		t.Errorf("rolled back after %s, want %s", held, r.spec.Steps[2].WarmUp.Timeout)
+	}
+	if r.state.BelowStableHitRate {
+		t.Error("the hold outlived the rollback")
+	}
+	if n := countOf(r.events, "CanaryBelowStableHitRate"); n != 1 {
+		t.Errorf("CanaryBelowStableHitRate reported %d times, want once", n)
+	}
+	r.pool.canaryHitRate = warmHitRate
+	assertRetriedOnlyByHand(t, r, CauseWarmUpTimeout)
+}
+
+func TestHeldCanaryContinuesOnceItReachesTheHitRateOfStable(t *testing.T) {
+	r := &run{pool: newPool(t), spec: testSpec()}
+	r.pool.canaryHitRate = warmHitRate / 2
+	r.until(func(s State) bool { return s.BelowStableHitRate })
+	r.pool.canaryHitRate = warmHitRate
+	r.until(func(s State) bool { return s.Step == 3 })
+	if r.state.BelowStableHitRate {
+		t.Error("the hold outlived the warm-up")
+	}
+	r.until(promoted)
+}
+
+func TestLowCanaryHitRateIsAccepted(t *testing.T) {
+	tests := map[string][]Step{
+		"above_the_limit": {
+			{SetWeight: &SetWeight{Percent: 10, CanaryReplicas: 1}},
+			{WarmUp: &WarmUp{Interval: 15 * time.Second, Timeout: 15 * time.Minute, MinHitRatePercent: 30}},
+		},
+		"no_stable_traffic_to_compare_with": {
+			{SetWeight: &SetWeight{Percent: 100, CanaryReplicas: 3}},
+			{WarmUp: &WarmUp{Interval: 15 * time.Second, Timeout: 15 * time.Minute, MinHitRatePercent: 80}},
+		},
+	}
+	for name, steps := range tests {
+		t.Run(name, func(t *testing.T) {
+			r := &run{pool: newPool(t), spec: testSpec()}
+			r.spec.Steps = steps
+			r.pool.canaryHitRate = warmHitRate / 2
+			r.until(func(s State) bool { return promoted(s) || s.Phase == PhaseRolledBack })
+			if !promoted(r.state) {
+				t.Errorf("phase = %s, reason %q, want promoted", r.state.Phase, r.state.Reason)
+			}
+		})
+	}
 }
 
 func assertRetriedOnlyByHand(t *testing.T, r *run, cause RollbackCause) {

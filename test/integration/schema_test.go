@@ -23,6 +23,9 @@ func TestSchemaFillsDefaults(t *testing.T) {
 	if timeout := spec.StableDisruption.Timeout; timeout.Hours() != 1 {
 		t.Errorf("stableDisruption.timeout = %s, want 1h", timeout.Duration)
 	}
+	if percent := spec.Steps[1].WaitFor.MinHitRatePercent; percent == nil || *percent != 80 {
+		t.Errorf("waitFor.minHitRatePercent = %v, want 80", percent)
+	}
 	if spec.Analysis.MinRequests != 20 || spec.ProgressTimeout.Minutes() != 30 {
 		t.Errorf("minRequests = %d, progressTimeout = %s; want 20 and 30m", spec.Analysis.MinRequests, spec.ProgressTimeout.Duration)
 	}
@@ -37,6 +40,7 @@ func TestSchemaKeepsExplicitZeros(t *testing.T) {
 		MaxOverflowPercent: new(int32(0)), MaxShareGapPercent: new(int32(0)), WarmUpTolerancePercent: new(int32(0)),
 	}
 	canary.Spec.Analysis = analysis
+	canary.Spec.Steps[1].WaitFor.MinHitRatePercent = new(int32(0))
 	canary.Spec.Steps[2].Analyze.FailureLimit = new(int32(0))
 	canary.Spec.Promotion.ScaleDownDelay = &metav1.Duration{}
 	canary.Spec.StableDisruption.MinHitRatePercent = new(int32(0))
@@ -47,6 +51,9 @@ func TestSchemaKeepsExplicitZeros(t *testing.T) {
 	if !reflect.DeepEqual(spec.Analysis, analysis) {
 		t.Errorf("analysis limits = %+v, want zeros", spec.Analysis)
 	}
+	if percent := spec.Steps[1].WaitFor.MinHitRatePercent; percent == nil || *percent != 0 {
+		t.Errorf("waitFor.minHitRatePercent = %v, want 0", percent)
+	}
 	if limit := spec.Steps[2].Analyze.FailureLimit; limit == nil || *limit != 0 {
 		t.Errorf("failureLimit = %v, want 0", limit)
 	}
@@ -54,7 +61,7 @@ func TestSchemaKeepsExplicitZeros(t *testing.T) {
 		t.Errorf("scaleDownDelay = %v, want 0s", delay)
 	}
 	if percent := spec.StableDisruption.MinHitRatePercent; percent == nil || *percent != 0 {
-		t.Errorf("minHitRatePercent = %v, want 0", percent)
+		t.Errorf("stableDisruption.minHitRatePercent = %v, want 0", percent)
 	}
 }
 

@@ -157,6 +157,12 @@ type WaitFor struct {
 	// +kubebuilder:default="15s"
 	// +optional
 	Interval metav1.Duration `json:"interval,omitzero"`
+	// MinHitRatePercent is the cache hit rate the canary must reach, relative to
+	// stable. Until then the rollout holds its share. 0 accepts any plateau.
+	// +kubebuilder:default=80
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=100
+	MinHitRatePercent *int32 `json:"minHitRatePercent,omitempty"`
 	// Timeout rolls back when the check has not become true.
 	Timeout metav1.Duration `json:"timeout"`
 }
@@ -278,6 +284,9 @@ type InferenceCanaryStatus struct {
 	ColdPods    []string     `json:"coldPods,omitempty"`
 	// StableHitRatePercent is the cache hit rate before DisruptedAt.
 	StableHitRatePercent int32 `json:"stableHitRatePercent,omitempty"`
+	// BelowStableHitRate is set while the canary's hit rate has settled below
+	// waitFor.minHitRatePercent.
+	BelowStableHitRate bool `json:"belowStableHitRate,omitempty"`
 
 	// Protected holds the marks last set on each Deployment. A mark that was
 	// removed by hand is not set again until the next rollout.

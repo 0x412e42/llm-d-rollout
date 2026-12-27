@@ -93,7 +93,7 @@ func (t *tick) coldPodsWarmedUp(ctx context.Context) (bool, error) {
 	if len(t.state.ColdPods) == 0 {
 		return true, nil
 	}
-	required, err := t.requiredHitRate(ctx)
+	required, err := t.requiredHitRate(ctx, t.spec.Limits.MinHitRatePercent)
 	if err != nil {
 		return false, err
 	}
@@ -107,7 +107,9 @@ func (t *tick) coldPodsWarmedUp(ctx context.Context) (bool, error) {
 	return true, nil
 }
 
-func (t *tick) requiredHitRate(ctx context.Context) (float64, error) {
+// requiredHitRate is percent of the hit rate of warm stable pods, or 0 if that is
+// unknown.
+func (t *tick) requiredHitRate(ctx context.Context, percent int) (float64, error) {
 	warm := Subject{Version: t.state.Stable.Version}
 	for _, pod := range t.snapshot.Deployments[t.state.Stable.Deployment].Pods {
 		if pod.Ready && !slices.Contains(t.state.ColdPods, pod.Name) {
@@ -121,7 +123,7 @@ func (t *tick) requiredHitRate(ctx context.Context) (float64, error) {
 	if !known {
 		reference = float64(t.state.StableHitRatePercent) / 100
 	}
-	return reference * float64(t.spec.Limits.MinHitRatePercent) / 100, nil
+	return reference * float64(percent) / 100, nil
 }
 
 // averageHitRate is unknown when subject served too few requests.

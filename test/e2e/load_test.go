@@ -19,7 +19,6 @@ import (
 
 const (
 	sessions        = 24
-	turnsPerSession = 5
 	sharedDocuments = 40
 	thinkTime       = 800 * time.Millisecond
 )
@@ -29,18 +28,19 @@ type message struct {
 	Content string `json:"content"`
 }
 
-// load sends multi-turn chats that share long documents, so a version with a
-// cold KV cache answers slower until it has seen them.
+// load sends chats that share long documents, so a version with a cold KV cache
+// answers slower until it has seen them.
 type load struct {
-	url string
+	url   string
+	turns int
 
 	mutex     sync.Mutex
 	revisions map[string]int
 	errors    map[string]int
 }
 
-func startLoad(t *testing.T, url string) *load {
-	l := &load{url: url, revisions: map[string]int{}, errors: map[string]int{}}
+func startLoad(t *testing.T, url string, turns int) *load {
+	l := &load{url: url, turns: turns, revisions: map[string]int{}, errors: map[string]int{}}
 	ctx, stop := context.WithCancel(context.Background())
 	var running sync.WaitGroup
 	for range sessions {
@@ -59,9 +59,11 @@ func startLoad(t *testing.T, url string) *load {
 
 func (l *load) chat(ctx context.Context) {
 	id := fmt.Sprintf("%016x", rand.Uint64())
-	document := strings.Repeat(fmt.Sprintf("document%d says that ", rand.IntN(sharedDocuments)), 400)
+	// At four bytes per token, as the router estimates, it tracks as many
+	// documents per pod as the simulator caches.
+	document := strings.Repeat(fmt.Sprintf("doc%d is on ", rand.IntN(sharedDocuments)), 400)
 	messages := []message{{"system", document}}
-	for turn := range turnsPerSession {
+	for turn := range l.turns {
 		messages = append(messages, message{"user", fmt.Sprintf("session %s question %d", id, turn)})
 		revision, err := l.ask(ctx, id, messages)
 		if ctx.Err() != nil {

@@ -19,7 +19,7 @@ spec:
             - --max-num-seqs=64
             - --max-model-len=16384
             - --enable-kvcache
-            - --kv-cache-size=65536
+            - --kv-cache-size=CACHE_BLOCKS
             - --block-size=16
             - --latency-calculator=per-token
             - --prefill-overhead=20ms
