@@ -72,13 +72,21 @@ repeats the samples of the current step, once the hit rate of each of those pods
 If that takes longer than `stableDisruption.timeout`, 1h by default, it rolls
 back. `spec.paused` stops this timeout too, and has none of its own.
 
+`waitFor: Warm` finishes when the canary's hit rate has reached a plateau and is
+at least `waitFor.minHitRatePercent`, 80 by default, of the hit rate of stable. A
+lower plateau holds the share with the `Paused` condition reason
+`CanaryBelowStableHitRate` until the hit rate rises or `waitFor.timeout` expires.
+Set 0 to accept any plateau. Without enough stable traffic to compare with, as at
+`setWeight: 100`, a plateau is enough.
+
 `status.rollbackCause`, also the reason of the `Progressing` condition, tells why
 a version was rolled back. Every cause rejects the version, except two:
 
 - `StableWarmUpFailed`: stable pods stayed cold, which says nothing about the
   canary. Check that stable is warm before a retry: a new rollout takes its Ready
   pods as warm.
-- `WarmUpTimeout`: the canary's hit rate did not plateau within `waitFor.timeout`.
+- `WarmUpTimeout`: the canary's hit rate did not plateau, or stayed too far below
+  stable, for `waitFor.timeout`.
   Usually it cannot hold the working set at its share and replica count. Raise
   `canaryReplicas` or lower `setWeight` before a retry.
 

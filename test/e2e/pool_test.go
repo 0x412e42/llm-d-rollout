@@ -21,20 +21,34 @@ import (
 	"llm-d-rollout/test/internal/testkube"
 )
 
+// A document of the load takes 76 cache blocks.
+const (
+	ampleCache = "65536"
+	// tightCache holds 26 of the 40 documents: two pods can share them, one
+	// cannot hold them all.
+	tightCache = "2048"
+)
+
+type workload struct {
+	canaryCache string
+	// turns per chat. Later turns hit the cache even if it is small.
+	turns int
+}
+
 type pool struct {
 	testkube.Namespace
 	load *load
 }
 
-func newPool(t *testing.T, namespace string) *pool {
+func newPool(t *testing.T, namespace string, w workload) *pool {
 	t.Helper()
 	p := &pool{Namespace: testkube.NewNamespace(t, kube, namespace)}
 	t.Cleanup(p.dumpOnFailure)
 
 	p.installController()
 	p.CreateFromFile("testdata/router.yaml", "e2e-namespace", namespace, "e2e/epp-image:placeholder", eppImage)
-	p.CreateFromFile("testdata/sim.yaml", "VERSION", "v1", "REPLICAS", "2")
-	p.CreateFromFile("testdata/sim.yaml", "VERSION", "v2", "REPLICAS", "0")
+	p.CreateFromFile("testdata/sim.yaml", "VERSION", "v1", "REPLICAS", "2", "CACHE_BLOCKS", ampleCache)
+	p.CreateFromFile("testdata/sim.yaml", "VERSION", "v2", "REPLICAS", "0", "CACHE_BLOCKS", w.canaryCache)
 	p.CreateFromFile("testdata/stray.yaml")
 	p.CreateFromFile("testdata/canary.yaml")
 	for _, name := range []string{"sim-v1", "router-epp", testkube.Release} {
@@ -42,7 +56,7 @@ func newPool(t *testing.T, namespace string) *pool {
 	}
 	p.WaitForPhase(time.Minute, "Stable")
 
-	p.load = startLoad(t, p.proxyURL("services", "router-epp:8081", "/v1/chat/completions"))
+	p.load = startLoad(t, p.proxyURL("services", "router-epp:8081", "/v1/chat/completions"), w.turns)
 	testkube.WaitFor(t, time.Minute, func() error {
 		if served := p.load.served("v1"); served < 500 {
 			return fmt.Errorf("version v1 served %d requests, errors: %v", served, p.load.failures())

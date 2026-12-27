@@ -301,6 +301,15 @@ spec:
                         interval:
                           default: 15s
                           type: string
+                        minHitRatePercent:
+                          default: 80
+                          description: |-
+                            MinHitRatePercent is the cache hit rate the canary must reach, relative to
+                            stable. Until then the rollout holds its share. 0 accepts any plateau.
+                          format: int32
+                          maximum: 100
+                          minimum: 0
+                          type: integer
                         timeout:
                           description: Timeout rolls back when the check has not become
                             true.
@@ -337,6 +346,11 @@ spec:
               appliedPercent:
                 format: int32
                 type: integer
+              belowStableHitRate:
+                description: |-
+                  BelowStableHitRate is set while the canary's hit rate has settled below
+                  waitFor.minHitRatePercent.
+                type: boolean
               canary:
                 properties:
                   deployment:

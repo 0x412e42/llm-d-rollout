@@ -97,9 +97,14 @@ func (n Namespace) createInNamespace(object *unstructured.Unstructured) {
 
 func (n Namespace) StartRollout(deployment string) {
 	n.T.Helper()
+	n.UpdateSpec(func(s *v1alpha1.InferenceCanarySpec) { s.Canary.DeploymentRef.Name = deployment })
+}
+
+func (n Namespace) UpdateSpec(change func(*v1alpha1.InferenceCanarySpec)) {
+	n.T.Helper()
 	canary := Get(n, CanaryName, &v1alpha1.InferenceCanary{})
 	original := canary.DeepCopy()
-	canary.Spec.Canary.DeploymentRef.Name = deployment
+	change(&canary.Spec)
 	if err := n.Kube.Patch(n.T.Context(), canary, client.MergeFrom(original)); err != nil {
 		n.T.Fatal(err)
 	}

@@ -163,6 +163,30 @@ func TestProgressingReasonExplainsTheRollback(t *testing.T) {
 	}
 }
 
+func TestPausedReasonExplainsTheHold(t *testing.T) {
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	tests := map[string]struct {
+		state rollout.State
+		want  string
+	}{
+		"requested":        {rollout.State{PausedAt: at, DisruptedAt: at, BelowStableHitRate: true}, "Requested"},
+		"stable_disrupted": {rollout.State{DisruptedAt: at, BelowStableHitRate: true}, "StableDisrupted"},
+		"low_hit_rate":     {rollout.State{BelowStableHitRate: true}, "CanaryBelowStableHitRate"},
+		"little_traffic":   {rollout.State{Inconclusive: 1}, "InsufficientData"},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			canary := &v1alpha1.InferenceCanary{}
+			test.state.Phase = rollout.PhaseProgressing
+			setConditions(canary, rollout.Outcome{State: test.state}, nil)
+			paused := meta.FindStatusCondition(canary.Status.Conditions, conditionPaused)
+			if paused.Status != metav1.ConditionTrue || paused.Reason != test.want {
+				t.Errorf("Paused = %s with reason %s, want True with %s", paused.Status, paused.Reason, test.want)
+			}
+		})
+	}
+}
+
 func TestStatusRoundTripKeepsState(t *testing.T) {
 	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	share := 0.125
@@ -174,7 +198,7 @@ func TestStatusRoundTripKeepsState(t *testing.T) {
 		LastSampleAt: at, Samples: 3, Failures: 2, Inconclusive: 1, ObservedShare: &share,
 		RollbackCause: rollout.CauseAborted, Reason: "r",
 		StableInstances: []rollout.Instance{{Name: "p", UID: "u", Restarts: 1}}, StableSince: at,
-		DisruptedAt: at, ColdPods: []string{"p"}, StableHitRatePercent: 60,
+		DisruptedAt: at, ColdPods: []string{"p"}, StableHitRatePercent: 60, BelowStableHitRate: true,
 		Protected: map[string]rollout.Protection{"a": {Deletion: true, TemplateChange: true}},
 	}
 	value := reflect.ValueOf(want)

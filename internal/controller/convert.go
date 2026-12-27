@@ -52,7 +52,11 @@ func toStep(in v1alpha1.Step) rollout.Step {
 		}
 		return rollout.Step{SetWeight: &weight}
 	case in.WaitFor != nil:
-		return rollout.Step{WarmUp: &rollout.WarmUp{Interval: in.WaitFor.Interval.Duration, Timeout: in.WaitFor.Timeout.Duration}}
+		return rollout.Step{WarmUp: &rollout.WarmUp{
+			Interval:          in.WaitFor.Interval.Duration,
+			Timeout:           in.WaitFor.Timeout.Duration,
+			MinHitRatePercent: int(ptr.Deref(in.WaitFor.MinHitRatePercent, 0)),
+		}}
 	case in.Analyze != nil:
 		return rollout.Step{Analyze: &rollout.Analyze{
 			Check:        rollout.Check(in.Analyze.Check),
@@ -100,6 +104,7 @@ func toState(in v1alpha1.InferenceCanaryStatus) rollout.State {
 		DisruptedAt:          toTime(in.DisruptedAt),
 		ColdPods:             slices.Clone(in.ColdPods),
 		StableHitRatePercent: int(in.StableHitRatePercent),
+		BelowStableHitRate:   in.BelowStableHitRate,
 
 		Protected: map[string]rollout.Protection{},
 	}
@@ -144,6 +149,7 @@ func applyState(state rollout.State, out *v1alpha1.InferenceCanaryStatus) {
 	out.DisruptedAt = fromTime(state.DisruptedAt)
 	out.ColdPods = slices.Clone(state.ColdPods)
 	out.StableHitRatePercent = int32(state.StableHitRatePercent)
+	out.BelowStableHitRate = state.BelowStableHitRate
 	out.Protected = map[string]v1alpha1.ProtectionStatus{}
 	for deployment, protection := range state.Protected {
 		out.Protected[deployment] = v1alpha1.ProtectionStatus(protection)

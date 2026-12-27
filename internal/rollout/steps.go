@@ -42,6 +42,7 @@ func (t *tick) resetSamples() {
 	t.state.Samples = 0
 	t.state.Failures = 0
 	t.state.Inconclusive = 0
+	t.state.BelowStableHitRate = false
 }
 
 func (t *tick) setWeight(ctx context.Context, step SetWeight) error {
@@ -85,13 +86,13 @@ func (t *tick) setWeight(ctx context.Context, step SetWeight) error {
 func (t *tick) warmUp(ctx context.Context, step WarmUp) error {
 	deadline := t.state.StepStartedAt.Add(step.Timeout)
 	if !t.now.Before(deadline) {
-		t.rollBack(CauseWarmUpTimeout, fmt.Sprintf("the canary hit rate did not plateau within %s", step.Timeout))
+		t.rollBack(CauseWarmUpTimeout, fmt.Sprintf("waited %s for %s", step.Timeout, t.warmUpTarget(step)))
 		return nil
 	}
 	// Earlier windows would include the plateau of the previous share.
 	next := t.nextSample(t.state.AckedAt.Add(t.spec.plateauTime()), step.Interval)
 	if t.now.Before(next) {
-		t.waitUntil(earlier(next, deadline), "the canary cache to warm up")
+		t.waitUntil(earlier(next, deadline), t.warmUpTarget(step))
 		return nil
 	}
 	canary := t.snapshot.Deployments[t.state.Canary.Deployment]
@@ -99,15 +100,38 @@ func (t *tick) warmUp(ctx context.Context, step WarmUp) error {
 	if err != nil {
 		return err
 	}
+	required, err := t.requiredHitRate(ctx, step.MinHitRatePercent)
+	if err != nil {
+		return err
+	}
 	t.state.LastSampleAt = t.now
-	if !settled {
-		t.waitUntil(earlier(t.now.Add(step.Interval), deadline), "the canary cache to warm up")
+	if settled && hitRate < required {
+		t.holdBelowStable(hitRate, required)
+	}
+	if !settled || hitRate < required {
+		t.waitUntil(earlier(t.now.Add(step.Interval), deadline), t.warmUpTarget(step))
 		return nil
 	}
 	t.state.WarmedAt = t.now
 	t.enterStep(t.state.Step + 1)
 	t.decide("CanaryWarm", fmt.Sprintf("the canary hit rate settled at %.1f%%", 100*hitRate))
 	return nil
+}
+
+func (t *tick) holdBelowStable(hitRate, required float64) {
+	if t.state.BelowStableHitRate {
+		return
+	}
+	t.state.BelowStableHitRate = true
+	t.warn("CanaryBelowStableHitRate", fmt.Sprintf("the canary hit rate settled at %.1f%%, at least %.1f%% is required",
+		100*hitRate, 100*required))
+}
+
+func (t *tick) warmUpTarget(step WarmUp) string {
+	if t.state.BelowStableHitRate {
+		return fmt.Sprintf("the canary hit rate to reach %d%% of stable", step.MinHitRatePercent)
+	}
+	return "the canary cache to warm up"
 }
 
 func (t *tick) settledHitRate(ctx context.Context, subject Subject) (hitRate float64, settled bool, err error) {

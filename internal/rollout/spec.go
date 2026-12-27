@@ -37,7 +37,6 @@ type Spec struct {
 	Abort             bool
 }
 
-// Step has exactly one field set.
 type Step struct {
 	SetWeight *SetWeight
 	WarmUp    *WarmUp
@@ -50,8 +49,9 @@ type SetWeight struct {
 }
 
 type WarmUp struct {
-	Interval time.Duration
-	Timeout  time.Duration
+	Interval          time.Duration
+	Timeout           time.Duration
+	MinHitRatePercent int
 }
 
 type Analyze struct {
@@ -68,10 +68,8 @@ type Limits struct {
 	OverflowPercent          int
 	ShareGapPercent          int
 	WarmUpTolerancePercent   int
-	// MinHitRatePercent is what a restarted stable pod must reach, relative to
-	// the hit rate of warm ones.
-	MinHitRatePercent int
-	MinRequests       int
+	MinHitRatePercent        int
+	MinRequests              int
 }
 
 func (s Spec) Validate() error {

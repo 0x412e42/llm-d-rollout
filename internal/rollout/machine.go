@@ -318,6 +318,7 @@ func (t *tick) rollBack(cause RollbackCause, message string) {
 	t.state.PausedAt = time.Time{}
 	t.state.DisruptedAt = time.Time{}
 	t.state.ColdPods = nil
+	t.state.BelowStableHitRate = false
 	t.state.RollbackCause = cause
 	t.state.Reason = message
 	t.warn(string(cause), fmt.Sprintf("rolling back version %s: %s", t.state.Canary.Version, message))

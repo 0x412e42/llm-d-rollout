@@ -106,6 +106,8 @@ type State struct {
 	// StableHitRatePercent is the cache hit rate before DisruptedAt, or 0 if
 	// there was too little traffic to tell.
 	StableHitRatePercent int
+	// BelowStableHitRate holds the canary at a plateau that is too low.
+	BelowStableHitRate bool
 
 	// Protected holds the marks last set on each Deployment.
 	Protected map[string]Protection
