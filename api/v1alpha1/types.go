@@ -74,7 +74,8 @@ type InferenceCanarySpec struct {
 // StableDisruption covers stable pods that start or restart during a rollout.
 // The rollout holds until their cache is warm.
 type StableDisruption struct {
-	// Timeout rolls back when the pods have not warmed up.
+	// Timeout rolls back when the pods have not warmed up. It also bounds the
+	// wait for the hit rates to settle after a router restart.
 	// +kubebuilder:default="1h"
 	// +optional
 	Timeout metav1.Duration `json:"timeout,omitzero"`
@@ -210,11 +211,6 @@ type Analysis struct {
 	// +kubebuilder:default=5
 	// +kubebuilder:validation:Minimum=0
 	MaxOverflowPercent *int32 `json:"maxOverflowPercent,omitempty"`
-	// MaxShareGapPercent bounds the distance, in percentage points, between
-	// the set and the observed canary share.
-	// +kubebuilder:default=10
-	// +kubebuilder:validation:Minimum=0
-	MaxShareGapPercent *int32 `json:"maxShareGapPercent,omitempty"`
 	// WarmUpTolerancePercent is how far, in percentage points, the hit rate
 	// may move over three windows and still count as a plateau.
 	// +kubebuilder:default=5
@@ -243,9 +239,9 @@ type InferenceCanaryStatus struct {
 	ObservedGeneration int64  `json:"observedGeneration,omitempty"`
 	Phase              string `json:"phase,omitempty"`
 	Message            string `json:"message,omitempty"`
-	// RollbackCause is why the last rollback happened: Aborted, AnalysisFailed,
-	// CanaryMissing, ProgressTimeout, Superseded, WarmUpTimeout, or
-	// StableWarmUpFailed.
+	// RollbackCause is why the last rollback happened: Aborted, AckTimeout,
+	// AnalysisFailed, CanaryMissing, ProgressTimeout, RouterWarmUpFailed,
+	// StableWarmUpFailed, Superseded, or WarmUpTimeout.
 	RollbackCause string `json:"rollbackCause,omitempty"`
 	// Reason describes the last rollback in detail.
 	Reason string `json:"reason,omitempty"`
@@ -254,15 +250,16 @@ type InferenceCanaryStatus struct {
 	Canary   *RevisionStatus `json:"canary,omitempty"`
 	Previous *RevisionStatus `json:"previous,omitempty"`
 	// Rejected is the last rolled-back version. It is not retried until its
-	// version label or the deploymentRef changes. The causes StableWarmUpFailed
-	// and WarmUpTimeout reject nothing.
+	// version label or the deploymentRef changes. The causes AckTimeout,
+	// RouterWarmUpFailed, StableWarmUpFailed and WarmUpTimeout reject nothing.
 	Rejected *RevisionStatus  `json:"rejected,omitempty"`
 	History  []RevisionStatus `json:"history,omitempty"`
 
 	CurrentStep    int32  `json:"currentStep"`
 	StepsHash      string `json:"stepsHash,omitempty"`
 	AppliedPercent int32  `json:"appliedPercent"`
-	// ObservedShare is the canary's fraction of requests in the last sample.
+	// ObservedShare is the canary's fraction of requests in the last sample,
+	// before overflow.
 	ObservedShare string `json:"observedShare,omitempty"`
 	// UnlabeledPods counts pods in the screener scope that get no traffic
 	// because they belong to no active version yet.
@@ -287,6 +284,13 @@ type InferenceCanaryStatus struct {
 	// BelowStableHitRate is set while the canary's hit rate has settled below
 	// waitFor.minHitRatePercent.
 	BelowStableHitRate bool `json:"belowStableHitRate,omitempty"`
+
+	// RouterInstances are the router pods that have been Ready. Any other one
+	// holds the current check.
+	RouterInstances []PodInstance `json:"routerInstances,omitempty"`
+	// RouterRestartedAt is when a router pod last started, until the hit rates
+	// have settled again.
+	RouterRestartedAt *metav1.Time `json:"routerRestartedAt,omitempty"`
 
 	// Protected holds the marks last set on each Deployment. A mark that was
 	// removed by hand is not set again until the next rollout.

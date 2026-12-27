@@ -4,7 +4,6 @@ import (
 	"context"
 	"strings"
 	"testing"
-	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -43,17 +42,10 @@ var classes = map[rollout.Class]string{
 	rollout.ClassStable: "stable", rollout.ClassCanary: "canary", rollout.ClassOld: "old", rollout.ClassPending: "pending",
 }
 
-type gauges struct {
-	shares map[string]map[string]float64
-	loaded map[string]time.Time
-}
+type gauges map[string]map[string]float64
 
 func (g gauges) GatingShares(context.Context, string, string) (map[string]map[string]float64, error) {
-	return g.shares, nil
-}
-
-func (g gauges) ConfigLoadedAt(context.Context, string, string) (map[string]time.Time, error) {
-	return g.loaded, nil
+	return g, nil
 }
 
 func newRouter(t *testing.T, content string) (*Router, client.Client) {
@@ -63,11 +55,7 @@ func newRouter(t *testing.T, content string) (*Router, client.Client) {
 		ObjectMeta: metav1.ObjectMeta{Namespace: name.Namespace, Name: name.Name},
 		Data:       map[string]string{"config.yaml": content},
 	}).Build()
-	now := time.Date(2026, 1, 1, 0, 0, 0, 170_000_000, time.UTC)
-	return &Router{
-		Reader: kube, Writer: kube, ConfigMap: name, Key: "config.yaml", ClassLabel: "track", ClassValues: classes,
-		Now: func() time.Time { return now },
-	}, kube
+	return &Router{Reader: kube, Writer: kube, ConfigMap: name, Key: "config.yaml", ClassLabel: "track", ClassValues: classes}, kube
 }
 
 func read(t *testing.T, kube client.Client) *corev1.ConfigMap {
@@ -133,8 +121,6 @@ func TestVerifyShare(t *testing.T) {
 	if err := router.SetShare(context.Background(), 25); err != nil {
 		t.Fatal(err)
 	}
-	before, after := router.Now().Add(-time.Second), router.Now().Add(time.Second)
-	matching := map[string]map[string]float64{"epp-0": {"1": 0.75, "2": 0.25}}
 	tests := []struct {
 		name    string
 		gauges  gauges
@@ -142,11 +128,11 @@ func TestVerifyShare(t *testing.T) {
 		percent int
 		want    bool
 	}{
-		{"loaded", gauges{matching, map[string]time.Time{"epp-0": after}}, "2", 25, true},
-		{"loaded_in_the_second_of_the_write", gauges{matching, map[string]time.Time{"epp-0": router.Now().Truncate(time.Second)}}, "2", 25, true},
-		{"share_matches_by_chance", gauges{matching, map[string]time.Time{"epp-0": before}}, "2", 25, false},
-		{"old_share", gauges{map[string]map[string]float64{"epp-0": {"1": 0.9, "2": 0.1}}, map[string]time.Time{"epp-0": after}}, "2", 25, false},
-		{"version_without_ready_pods", gauges{map[string]map[string]float64{"epp-0": {"1": 1}}, map[string]time.Time{"epp-0": after}}, "2", 0, true},
+		{"matches", gauges{"epp-0": {"1": 0.75, "2": 0.25}}, "2", 25, true},
+		{"within_the_tolerance", gauges{"epp-0": {"1": 0.746, "2": 0.254}}, "2", 25, true},
+		{"old_share", gauges{"epp-0": {"1": 0.9, "2": 0.1}}, "2", 25, false},
+		{"one_replica_is_behind", gauges{"epp-0": {"1": 0.75, "2": 0.25}, "epp-1": {"1": 0.9, "2": 0.1}}, "2", 25, false},
+		{"version_without_ready_pods", gauges{"epp-0": {"1": 1}}, "2", 0, true},
 		{"no_metrics", gauges{}, "2", 0, false},
 	}
 	for _, test := range tests {

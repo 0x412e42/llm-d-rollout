@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -48,6 +49,7 @@ func TestRollouts(t *testing.T) {
 	})
 	t.Run("router_restarts_do_not_fail_a_healthy_canary", testRouterRestarts)
 	t.Run("rollout_without_traffic_is_held", testTrafficGap)
+	t.Run("rollback_finishes_without_the_router", testUnacknowledgedRollback)
 	t.Run("canary_with_a_small_cache_is_retried_with_more_replicas", testRetryAfterWarmUpTimeout)
 }
 
@@ -114,10 +116,26 @@ func testRouterRestarts(t *testing.T) {
 	p.StartRollout("sim-v2")
 	p.WaitForStatus(10*time.Minute, reached(firstLatencyCheck))
 	p.deletePod(p.anyPod(router), client.GracePeriodSeconds(0))
+	p.waitForRouterHold()
 	p.WaitForStatus(10*time.Minute, reached(lastLatencyCheck))
 	p.crashContainer(p.anyPod(router), "epp")
+	p.waitForRouterHold()
 	p.WaitForStatus(10*time.Minute, promoted)
 	p.AssertReplicas(map[string]int32{"sim-v1": 0, "sim-v2": 2})
+}
+
+func (p *pool) waitForRouterHold() {
+	p.T.Helper()
+	p.WaitForStatus(2*time.Minute, func(s v1alpha1.InferenceCanaryStatus) bool {
+		paused := meta.FindStatusCondition(s.Conditions, "Paused")
+		return s.RouterRestartedAt != nil && paused != nil && paused.Reason == "RouterRestarted"
+	})
+	p.WaitForEvent("RouterRestarted")
+	p.WaitForStatus(8*time.Minute, func(s v1alpha1.InferenceCanaryStatus) bool { return s.RouterRestartedAt == nil })
+	p.WaitForEvent("RouterWarm")
+	if status := p.Status(); status.Phase != "Progressing" {
+		p.T.Fatalf("phase after the router restart = %s (%s), want Progressing", status.Phase, status.Reason)
+	}
 }
 
 func testTrafficGap(t *testing.T) {
@@ -137,6 +155,26 @@ func testTrafficGap(t *testing.T) {
 	p.load.paused.Store(false)
 	p.WaitForStatus(12*time.Minute, promoted)
 	p.AssertReplicas(map[string]int32{"sim-v1": 0, "sim-v2": 2})
+}
+
+func testUnacknowledgedRollback(t *testing.T) {
+	t.Parallel()
+	p := newPool(t, "router-stuck", chats)
+	p.StartRollout("sim-v2")
+	p.WaitForStatus(5*time.Minute, reached(firstWarmUp))
+	p.blockRouterReloads()
+	p.UpdateSpec(func(s *v1alpha1.InferenceCanarySpec) { s.Abort = true })
+	p.WaitForPhase(5*time.Minute, "RolledBack")
+	p.WaitForEvent("RollbackNotAcknowledged")
+	p.AssertReplicas(map[string]int32{"sim-v1": 2, "sim-v2": 0})
+
+	served := p.load.served("v1")
+	testkube.WaitFor(t, time.Minute, func() error {
+		if now := p.load.served("v1"); now < served+500 {
+			return fmt.Errorf("stable served %d requests after the rollback, errors: %v", now-served, p.load.failures())
+		}
+		return nil
+	})
 }
 
 func testStableDisruption(t *testing.T, namespace string, disrupt func(*pool, corev1.Pod)) {

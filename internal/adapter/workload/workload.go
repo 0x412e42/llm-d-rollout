@@ -4,6 +4,7 @@ package workload
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -27,11 +28,11 @@ const (
 type Deployments struct {
 	Client    client.Client
 	Namespace string
-	// Scope is the screener's pod selector.
 	Scope        labels.Selector
 	VersionLabel string
 	ClassLabel   string
 	ClassValues  map[rollout.Class]string
+	RouterConfigMap string
 }
 
 func (d Deployments) Snapshot(ctx context.Context) (rollout.Snapshot, error) {
@@ -40,7 +41,7 @@ func (d Deployments) Snapshot(ctx context.Context) (rollout.Snapshot, error) {
 		return rollout.Snapshot{}, fmt.Errorf("list Deployments: %w", err)
 	}
 	var pods corev1.PodList
-	if err := d.Client.List(ctx, &pods, client.InNamespace(d.Namespace), client.MatchingLabelsSelector{Selector: d.Scope}); err != nil {
+	if err := d.Client.List(ctx, &pods, client.InNamespace(d.Namespace)); err != nil {
 		return rollout.Snapshot{}, fmt.Errorf("list pods: %w", err)
 	}
 
@@ -64,13 +65,19 @@ func (d Deployments) Snapshot(ctx context.Context) (rollout.Snapshot, error) {
 		}
 	}
 	for i := range pods.Items {
-		d.assign(&snapshot, selectors, &pods.Items[i])
+		pod := &pods.Items[i]
+		if d.Scope.Matches(labels.Set(pod.Labels)) {
+			d.assign(&snapshot, selectors, pod)
+		}
+		if container := containerMounting(pod, d.RouterConfigMap); container != "" {
+			snapshot.Router = append(snapshot.Router, rollout.Pod{Instance: instance(pod, container), Ready: isReady(pod)})
+		}
 	}
 	return snapshot, nil
 }
 
 func (d Deployments) assign(snapshot *rollout.Snapshot, selectors map[string]labels.Selector, pod *corev1.Pod) {
-	observed := rollout.Pod{Instance: instance(pod), Class: d.classOf(pod), Ready: isReady(pod)}
+	observed := rollout.Pod{Instance: instance(pod, mainContainer(pod)), Class: d.classOf(pod), Ready: isReady(pod)}
 	for name, selector := range selectors {
 		deployment := snapshot.Deployments[name]
 		if selector.Matches(labels.Set(pod.Labels)) && pod.Labels[d.VersionLabel] == deployment.Version {
@@ -169,13 +176,12 @@ func replicas(deployment *appsv1.Deployment) int {
 	return int(*deployment.Spec.Replicas)
 }
 
-// instance ignores sidecars, because their restarts leave the model server's
-// cache intact.
-func instance(pod *corev1.Pod) rollout.Instance {
+// instance ignores restarts of other containers, because they leave the cache of
+// this one intact.
+func instance(pod *corev1.Pod, container string) rollout.Instance {
 	observed := rollout.Instance{Name: pod.Name, UID: string(pod.UID)}
-	main := mainContainer(pod)
 	for _, status := range pod.Status.ContainerStatuses {
-		if status.Name == main {
+		if status.Name == container {
 			observed.Restarts = status.RestartCount
 		}
 	}
@@ -190,6 +196,28 @@ func mainContainer(pod *corev1.Pod) string {
 		return ""
 	}
 	return pod.Spec.Containers[0].Name
+}
+
+func containerMounting(pod *corev1.Pod, configMap string) string {
+	for _, container := range pod.Spec.Containers {
+		for _, mount := range container.VolumeMounts {
+			if slices.ContainsFunc(pod.Spec.Volumes, func(v corev1.Volume) bool {
+				return v.Name == mount.Name && holds(v, configMap)
+			}) {
+				return container.Name
+			}
+		}
+	}
+	return ""
+}
+
+func holds(volume corev1.Volume, configMap string) bool {
+	if volume.ConfigMap != nil {
+		return volume.ConfigMap.Name == configMap
+	}
+	return volume.Projected != nil && slices.ContainsFunc(volume.Projected.Sources, func(s corev1.VolumeProjection) bool {
+		return s.ConfigMap != nil && s.ConfigMap.Name == configMap
+	})
 }
 
 func isReady(pod *corev1.Pod) bool {

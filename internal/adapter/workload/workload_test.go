@@ -2,6 +2,7 @@ package workload
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -87,8 +88,42 @@ func TestInstanceCountsRestartsOfTheMainContainer(t *testing.T) {
 			p.Spec.Containers = []corev1.Container{{Name: "first"}, {Name: "second"}}
 			p.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "second", RestartCount: 2}, {Name: "first", RestartCount: 1}}
 			test.change(p)
-			if got, want := instance(p), (rollout.Instance{Name: "a", UID: "uid", Restarts: test.want}); got != want {
+			if got, want := instance(p, mainContainer(p)), (rollout.Instance{Name: "a", UID: "uid", Restarts: test.want}); got != want {
 				t.Errorf("instance() = %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
+func TestSnapshotFindsTheRouterByItsConfig(t *testing.T) {
+	volumes := map[string]corev1.VolumeSource{
+		"mounted": {ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: "epp-config"}}},
+		"projected": {Projected: &corev1.ProjectedVolumeSource{Sources: []corev1.VolumeProjection{
+			{ConfigMap: &corev1.ConfigMapProjection{LocalObjectReference: corev1.LocalObjectReference{Name: "epp-config"}}},
+		}}},
+	}
+	for name, volume := range volumes {
+		t.Run(name, func(t *testing.T) {
+			router := pod("router", "", "")
+			router.Labels = nil
+			router.Spec.Volumes = []corev1.Volume{{Name: "other"}, {Name: "config", VolumeSource: volume}}
+			router.Spec.Containers = []corev1.Container{
+				{Name: "envoy", VolumeMounts: []corev1.VolumeMount{{Name: "other"}}},
+				{Name: "epp", VolumeMounts: []corev1.VolumeMount{{Name: "config"}}},
+			}
+			router.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "envoy", RestartCount: 5}, {Name: "epp", RestartCount: 1}}
+			d := adapter(router, pod("a", "1", "stable"))
+			d.RouterConfigMap = "epp-config"
+			snapshot, err := d.Snapshot(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := []rollout.Pod{{Instance: rollout.Instance{Name: "router", Restarts: 1}, Ready: true}}
+			if !slices.Equal(snapshot.Router, want) {
+				t.Errorf("router = %+v, want %+v", snapshot.Router, want)
+			}
+			if len(snapshot.Orphans) != 1 {
+				t.Errorf("orphans = %+v, want only pod a", snapshot.Orphans)
 			}
 		})
 	}

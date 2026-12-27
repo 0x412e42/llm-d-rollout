@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strings"
 )
 
 // scaleUp runs before the switch: the canary may still have the replicas of a
@@ -15,11 +14,8 @@ func (t *tick) scaleUp(ctx context.Context) error {
 		return fmt.Errorf("scale up canary: %w", err)
 	}
 	if ready := canary.ready(ClassCanary); ready < t.spec.StableReplicas {
-		t.waitForProgress(fmt.Sprintf("canary pods: %d of %d ready", ready, t.spec.StableReplicas))
+		t.waitForProgress(CauseProgressTimeout, fmt.Sprintf("canary pods: %d of %d ready", ready, t.spec.StableReplicas))
 		return nil
-	}
-	if err := t.warnAboutColdPods(ctx, canary); err != nil {
-		return err
 	}
 	t.state.Phase = PhaseSwitching
 	t.state.Previous = t.state.Stable
@@ -28,24 +24,6 @@ func (t *tick) scaleUp(ctx context.Context) error {
 	t.state.AppliedPercent = 0
 	t.state.ObservedShare = nil
 	t.decide("TrafficSwitched", fmt.Sprintf("version %s becomes stable", t.state.Stable.Version))
-	return nil
-}
-
-func (t *tick) warnAboutColdPods(ctx context.Context, canary Deployment) error {
-	var cold []string
-	for _, pod := range canary.Pods {
-		_, known, err := t.averageHitRate(ctx, Subject{Version: canary.Version, Pods: []string{pod.Name}})
-		if err != nil {
-			return err
-		}
-		if !known {
-			cold = append(cold, pod.Name)
-		}
-	}
-	if len(cold) > 0 {
-		t.warn("ColdPodsPromoted", fmt.Sprintf("%d of %d canary pods served fewer than %d requests in the last %s, their cache may be cold: %s",
-			len(cold), len(canary.Pods), t.spec.Limits.MinRequests, t.spec.plateauTime(), strings.Join(cold, ", ")))
-	}
 	return nil
 }
 

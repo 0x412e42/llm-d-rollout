@@ -19,7 +19,6 @@ const (
 	gatingShareMetric = "llm_d_epp_disaggregatedset_revision_gating_share"
 	selectionMetric   = "llm_d_epp_disaggregatedset_revision_selection_total"
 	overflowMetric    = "llm_d_epp_disaggregatedset_revision_overflow_total"
-	configLoadMetric  = "llm_d_epp_config_last_reload_success_timestamp_seconds"
 
 	latencyQuantile = 0.95
 )
@@ -34,7 +33,8 @@ type Client struct {
 }
 
 func (c Client) GatingShares(ctx context.Context, namespace, screener string) (map[string]map[string]float64, error) {
-	samples, err := c.vector(ctx, gatingShare(namespace, screener), c.Now())
+	query := fmt.Sprintf("%s{namespace=%q,plugin_name=%q}", gatingShareMetric, namespace, screener)
+	samples, err := c.vector(ctx, query, c.Now())
 	if err != nil {
 		return nil, err
 	}
@@ -47,30 +47,6 @@ func (c Client) GatingShares(ctx context.Context, namespace, screener string) (m
 		shares[pod][string(sample.Metric["revision"])] = float64(sample.Value)
 	}
 	return shares, nil
-}
-
-// ConfigLoadedAt counts a process start as a load, because a restarted
-// Endpoint Picker reads the file without reporting a reload.
-func (c Client) ConfigLoadedAt(ctx context.Context, namespace, screener string) (map[string]time.Time, error) {
-	loaded := map[string]time.Time{}
-	for _, metric := range []string{configLoadMetric, "process_start_time_seconds"} {
-		query := fmt.Sprintf("%s{namespace=%q} and on(pod) %s", metric, namespace, gatingShare(namespace, screener))
-		samples, err := c.vector(ctx, query, c.Now())
-		if err != nil {
-			return nil, err
-		}
-		for _, sample := range samples {
-			pod := string(sample.Metric["pod"])
-			if at := time.UnixMilli(int64(float64(sample.Value) * 1000)); at.After(loaded[pod]) {
-				loaded[pod] = at
-			}
-		}
-	}
-	return loaded, nil
-}
-
-func gatingShare(namespace, screener string) string {
-	return fmt.Sprintf("%s{namespace=%q,plugin_name=%q}", gatingShareMetric, namespace, screener)
 }
 
 type Analysis struct {
@@ -89,15 +65,14 @@ func (a Analysis) Compare(ctx context.Context, stable, canary rollout.Subject, w
 	if comparison.Canary, err = a.stats(ctx, canary, window, at); err != nil {
 		return rollout.Comparison{}, err
 	}
-	// A revision header bypasses the split, so those requests say nothing about it.
-	drawn := func(version string) (float64, error) {
+	selected := func(version string) (float64, error) {
 		return a.scalar(ctx, a.increase(selectionMetric, fmt.Sprintf(`revision=%q,source!="header"`, version), window), at)
 	}
-	stableDrawn, err := drawn(stable.Version)
+	stableSelected, err := selected(stable.Version)
 	if err != nil {
 		return rollout.Comparison{}, err
 	}
-	canaryDrawn, err := drawn(canary.Version)
+	canarySelected, err := selected(canary.Version)
 	if err != nil {
 		return rollout.Comparison{}, err
 	}
@@ -105,9 +80,10 @@ func (a Analysis) Compare(ctx context.Context, stable, canary rollout.Subject, w
 	if err != nil {
 		return rollout.Comparison{}, err
 	}
-	comparison.ObservedShare = ratio(canaryDrawn, stableDrawn+canaryDrawn)
-	// Selections count the version after overflow.
-	comparison.OverflowRate = ratio(overflowed, canaryDrawn+overflowed)
+	canaryDrawn := canarySelected + overflowed
+	comparison.Drawn = stableSelected + canarySelected
+	comparison.ObservedShare = ratio(canaryDrawn, comparison.Drawn)
+	comparison.OverflowRate = ratio(overflowed, canaryDrawn)
 	return comparison, nil
 }
 

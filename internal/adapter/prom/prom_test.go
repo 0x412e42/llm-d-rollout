@@ -61,8 +61,8 @@ func TestCompare(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.ObservedShare != 0.09 || got.OverflowRate != 0.1 {
-		t.Errorf("share %v, overflow %v; want 0.09, 0.1", got.ObservedShare, got.OverflowRate)
+	if got.Drawn != 1000 || got.ObservedShare != 0.1 || got.OverflowRate != 0.1 {
+		t.Errorf("drawn %v, share %v, overflow %v; want 1000, 0.1, 0.1", got.Drawn, got.ObservedShare, got.OverflowRate)
 	}
 	if got.Stable.ErrorRate != 0 || got.Canary.ErrorRate != 0.5 {
 		t.Errorf("error rates %v and %v, want 0 and 0.5", got.Stable.ErrorRate, got.Canary.ErrorRate)
@@ -87,19 +87,5 @@ func TestWarmReturnsHitRates(t *testing.T) {
 	}
 	if len(got) != 3 || got[0] != (rollout.CacheSample{Requests: 40, HitRate: 0.5}) {
 		t.Errorf("Warm() = %v", got)
-	}
-}
-
-func TestConfigLoadedAtCountsProcessStart(t *testing.T) {
-	a := analysis(answers{
-		{[]string{"config_last_reload_success"}, 0},
-		{[]string{"process_start_time_seconds"}, 1000.5},
-	})
-	got, err := a.ConfigLoadedAt(context.Background(), "ns", "screener")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := time.UnixMilli(1000500); !got["epp-0"].Equal(want) {
-		t.Errorf("loaded at %v, want %v", got["epp-0"], want)
 	}
 }

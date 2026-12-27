@@ -42,7 +42,9 @@ type Subject struct {
 type Comparison struct {
 	Stable Stats
 	Canary Stats
-	// ObservedShare is the canary's fraction of the requests the router placed.
+	// Drawn counts the requests for which the router chose a version.
+	Drawn float64
+	// ObservedShare is the canary's fraction of Drawn, before overflow.
 	ObservedShare float64
 	// OverflowRate is the fraction of canary requests sent to another version
 	// because the canary was full.
@@ -72,10 +74,10 @@ const (
 	ClassNone    Class = ""
 )
 
-// Snapshot covers the pods the router's screener observes.
 type Snapshot struct {
 	Deployments map[string]Deployment
 	Orphans     []Pod
+	Router      []Pod
 }
 
 type Deployment struct {
@@ -92,7 +94,6 @@ type Pod struct {
 	Ready bool
 }
 
-// Instance identifies one life of a pod's cache.
 type Instance struct {
 	Name     string
 	UID      string

@@ -66,7 +66,6 @@ type Limits struct {
 	TTFTIncreasePercent      int
 	ErrorRateIncreasePercent int
 	OverflowPercent          int
-	ShareGapPercent          int
 	WarmUpTolerancePercent   int
 	MinHitRatePercent        int
 	MinRequests              int

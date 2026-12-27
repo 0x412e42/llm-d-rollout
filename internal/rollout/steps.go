@@ -24,6 +24,8 @@ func (t *tick) progress(ctx context.Context) error {
 	switch {
 	case step.SetWeight != nil:
 		return t.setWeight(ctx, *step.SetWeight)
+	case !t.state.RouterRestartedAt.IsZero():
+		return t.waitForWarmRouter(ctx)
 	case step.WarmUp != nil:
 		return t.warmUp(ctx, *step.WarmUp)
 	default:
@@ -53,11 +55,12 @@ func (t *tick) setWeight(ctx context.Context, step SetWeight) error {
 		}
 	}
 	if ready := canary.ready(ClassCanary); ready < step.CanaryReplicas {
-		t.waitForProgress(fmt.Sprintf("canary pods: %d of %d ready", ready, step.CanaryReplicas))
+		t.waitForProgress(CauseProgressTimeout, fmt.Sprintf("canary pods: %d of %d ready", ready, step.CanaryReplicas))
 		return nil
 	}
 	if t.state.AppliedPercent != step.Percent {
 		t.state.AppliedPercent = step.Percent
+		t.state.StepStartedAt = t.now
 		t.decide("WeightSet", fmt.Sprintf("setting the canary share to %d%%", step.Percent))
 		return nil
 	}
@@ -66,7 +69,7 @@ func (t *tick) setWeight(ctx context.Context, step SetWeight) error {
 		return fmt.Errorf("verify share: %w", err)
 	}
 	if !acked {
-		t.waitForProgress(fmt.Sprintf("the router to apply %d%%", step.Percent))
+		t.waitForProgress(CauseAckTimeout, fmt.Sprintf("the router to apply %d%%", step.Percent))
 		return nil
 	}
 	// Extra pods leave only once the lower share is in effect.

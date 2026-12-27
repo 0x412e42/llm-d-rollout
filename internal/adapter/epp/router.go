@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"math"
-	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -13,18 +12,11 @@ import (
 	"llm-d-rollout/internal/rollout"
 )
 
-// SplitUpdatedAnnotation is written in the same update as the split, so the
-// write time survives a crash between the write and the status update.
-const SplitUpdatedAnnotation = "rollout.llm-d.ai/split-updated-at"
-
 const shareTolerance = 0.005
 
-// Gauges reads what the Endpoint Picker reports about its active config.
 type Gauges interface {
 	// GatingShares returns the share per version for each Endpoint Picker pod.
 	GatingShares(ctx context.Context, namespace, screener string) (map[string]map[string]float64, error)
-	// ConfigLoadedAt returns when each Endpoint Picker pod last loaded its config.
-	ConfigLoadedAt(ctx context.Context, namespace, screener string) (map[string]time.Time, error)
 }
 
 type Router struct {
@@ -37,7 +29,6 @@ type Router struct {
 	ScreenerName string
 	ClassLabel   string
 	ClassValues  map[rollout.Class]string
-	Now          func() time.Time
 }
 
 func (r *Router) Screener(ctx context.Context) (Screener, error) {
@@ -61,10 +52,6 @@ func (r *Router) SetShare(ctx context.Context, percent int) error {
 		return err
 	}
 	configMap.Data[r.Key] = content
-	if configMap.Annotations == nil {
-		configMap.Annotations = map[string]string{}
-	}
-	configMap.Annotations[SplitUpdatedAnnotation] = r.Now().UTC().Format(time.RFC3339Nano)
 	if err := r.Writer.Update(ctx, configMap); err != nil {
 		return fmt.Errorf("update ConfigMap %s: %w", r.ConfigMap, err)
 	}
@@ -72,7 +59,7 @@ func (r *Router) SetShare(ctx context.Context, percent int) error {
 }
 
 func (r *Router) VerifyShare(ctx context.Context, version string, percent int) (bool, error) {
-	configMap, doc, err := r.load(ctx)
+	_, doc, err := r.load(ctx)
 	if err != nil {
 		return false, err
 	}
@@ -85,32 +72,6 @@ func (r *Router) VerifyShare(ctx context.Context, version string, percent int) (
 	}
 	for _, byVersion := range shares {
 		if math.Abs(byVersion[version]-float64(percent)/100) > shareTolerance {
-			return false, nil
-		}
-	}
-	return r.loadedLastWrite(ctx, configMap, doc.screener.Name, shares)
-}
-
-// loadedLastWrite guards against a share that matches only because the old
-// config happened to produce the same value.
-func (r *Router) loadedLastWrite(ctx context.Context, configMap *corev1.ConfigMap, screener string,
-	shares map[string]map[string]float64) (bool, error) {
-	annotation, written := configMap.Annotations[SplitUpdatedAnnotation]
-	if !written {
-		return true, nil
-	}
-	writtenAt, err := time.Parse(time.RFC3339Nano, annotation)
-	if err != nil {
-		return false, fmt.Errorf("parse annotation %s: %w", SplitUpdatedAnnotation, err)
-	}
-	loadedAt, err := r.Gauges.ConfigLoadedAt(ctx, r.ConfigMap.Namespace, screener)
-	if err != nil {
-		return false, err
-	}
-	// The Endpoint Picker reports load times in whole seconds.
-	writtenAt = writtenAt.Truncate(time.Second)
-	for pod := range shares {
-		if loadedAt[pod].Before(writtenAt) {
 			return false, nil
 		}
 	}
