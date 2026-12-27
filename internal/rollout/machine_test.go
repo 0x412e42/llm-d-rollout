@@ -38,7 +38,8 @@ type pool struct {
 	protected    map[string]Protection
 	effectErr    error
 
-	coldSince map[string]time.Time
+	podStarted map[string]time.Time
+	coldSince  map[string]time.Time
 	// restartedHitRate is where the hit rate of restarted pods settles.
 	restartedHitRate float64
 	// canaryHitRate is where the hit rate of the canary settles.
@@ -47,7 +48,7 @@ type pool struct {
 
 func newPool(t *testing.T) *pool {
 	p := &pool{t: t, now: start, routerUp: true, canaryITL: 0.01, requests: 100,
-		protected: map[string]Protection{}, coldSince: map[string]time.Time{}, restartedHitRate: warmHitRate, canaryHitRate: warmHitRate, deployments: map[string]*Deployment{
+		protected: map[string]Protection{}, coldSince: map[string]time.Time{}, podStarted: map[string]time.Time{}, restartedHitRate: warmHitRate, canaryHitRate: warmHitRate, deployments: map[string]*Deployment{
 			"v1": {Name: "v1", Version: "1", Replicas: 3},
 			"v2": {Name: "v2", Version: "2"},
 		}}
@@ -63,6 +64,7 @@ func (p *pool) settle() {
 		for len(d.Pods) < d.Replicas {
 			p.nextPod++
 			name := fmt.Sprintf("%s-%d", d.Name, p.nextPod)
+			p.podStarted[name] = p.now
 			d.Pods = append(d.Pods, Pod{Instance: Instance{Name: name, UID: name}, Class: ClassPending, Ready: true})
 		}
 		d.Pods = d.Pods[:d.Replicas]
@@ -185,10 +187,6 @@ func (p *pool) Compare(context.Context, Subject, Subject, time.Duration) (Compar
 }
 
 func (p *pool) Warm(_ context.Context, subject Subject, window time.Duration, windows int) ([]CacheSample, error) {
-	requests := p.requests
-	if p.share("v"+subject.Version) == 0 {
-		requests = 0
-	}
 	samples := make([]CacheSample, windows)
 	for i := range samples {
 		at := p.now.Add(-time.Duration(windows-1-i) * window)
@@ -199,6 +197,11 @@ func (p *pool) Warm(_ context.Context, subject Subject, window time.Duration, wi
 		rate := total / float64(len(subject.Pods))
 		if p.neverWarm {
 			rate = float64(i%2) * 0.5
+		}
+		requests := p.requests
+		served := func(pod string) bool { return at.After(p.podStarted[pod]) }
+		if p.share("v"+subject.Version) == 0 || !slices.ContainsFunc(subject.Pods, served) {
+			requests = 0
 		}
 		samples[i] = CacheSample{Requests: requests, HitRate: rate}
 	}
@@ -357,6 +360,19 @@ func TestCanaryIsFullSizeBeforeTheSwitch(t *testing.T) {
 	r.until(inPhase(PhaseSwitching))
 	if got := r.pool.deployments["v2"].ready(ClassCanary); got != r.spec.StableReplicas {
 		t.Errorf("ready canary pods at the switch = %d, want %d", got, r.spec.StableReplicas)
+	}
+}
+
+func TestPromotionOfColdPodsIsReported(t *testing.T) {
+	for replicas, want := range map[int]int{2: 1, 3: 0} {
+		t.Run(fmt.Sprintf("%d_of_3_pods_before_the_promotion", replicas), func(t *testing.T) {
+			r := &run{pool: newPool(t), spec: testSpec()}
+			r.spec.Steps[4].SetWeight.CanaryReplicas = replicas
+			r.until(promoted)
+			if got := countOf(r.events, "ColdPodsPromoted"); got != want {
+				t.Errorf("ColdPodsPromoted reported %d times, want %d", got, want)
+			}
+		})
 	}
 }
 

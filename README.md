@@ -59,6 +59,12 @@ Each reconcile carries out the effects of the phase in `status`, then records at
 most one decision. The next reconcile acts on it, so a restart at any point
 repeats idempotent work and continues.
 
+`ScalingUp` does not wait for the pods it adds to warm up, so they take their part
+of all traffic with an empty cache. To avoid that, give the last `setWeight` as
+many `canaryReplicas` as `stableReplicas`, followed by `waitFor` and `analyze`. The
+event `ColdPodsPromoted` names the pods that served fewer than `minRequests` in the
+three windows before the switch.
+
 A cold stable cache makes the canary look better than it is. If a stable pod
 starts, or its main container restarts, before `Switching`, the rollout holds
 with the `Paused` condition reason `StableDisrupted`. It continues by itself, and
