@@ -26,12 +26,12 @@ const (
 )
 
 type Deployments struct {
-	Client    client.Client
-	Namespace string
-	Scope        labels.Selector
-	VersionLabel string
-	ClassLabel   string
-	ClassValues  map[rollout.Class]string
+	Client          client.Client
+	Namespace       string
+	Scope           labels.Selector
+	VersionLabel    string
+	ClassLabel      string
+	ClassValues     map[rollout.Class]string
 	RouterConfigMap string
 }
 

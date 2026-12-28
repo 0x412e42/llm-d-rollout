@@ -88,6 +88,21 @@ lower plateau holds the share with the `Paused` condition reason
 Set 0 to accept any plateau. Without enough stable traffic to compare with, as at
 `setWeight: 100`, a plateau is enough.
 
+How long this takes also depends on `revisionGating.affinity` of the screener, which
+the controller does not read. The finer the key, the more prefixes the canary has to
+cache. With a session key, sessions that share a long prompt go to both versions, so
+the canary needs nearly every prompt even at a low weight. With a tenant key it needs
+only the prompts of its own tenants.
+
+The key can come from any request header: name yours in `affinity.sources` of the EPP
+config. The controller has no setting for it.
+
+- Multi-turn traffic: a session key keeps the turns of a chat on one version.
+- Single-turn traffic: a session key gains nothing. Use a tenant key, such as
+  `sources: [{header: <your-tenant-header>}]`, or `affinity.prefixCache` for pre-tokenized
+  requests. Without `sources`, chats are keyed by their prefix up to and including the
+  first user message, which is as fine as a session.
+
 `status.rollbackCause`, also the reason of the `Progressing` condition, tells why
 a version was rolled back. Every cause rejects the version, except four:
 
@@ -149,7 +164,8 @@ The observed share, counted before overflow, may differ from the share `p` that 
 set by `2 * sqrt(p * (1 - p) * 10 / requests)`: 12 points at 50% and 700 requests per
 window, 3 points at 50% and 10000. If that margin is as large as the smaller of the
 two shares, the sample does not count: 5% needs 760 requests per window, 20% needs
-160. The factor 10 is there because affinity sends a whole session to one version.
+160. The factor 10 is there because affinity sends all requests of a session or tenant
+to one version.
 
 ## Limits
 
@@ -163,8 +179,12 @@ two shares, the sample does not count: 5% needs 760 requests per window, 20% nee
 - A pod without any class label gets traffic until the controller labels it.
 - `trafficSplit.routes` to the canary add traffic on top of its percent, and
   `affinity.prefixCache` may exceed it by `shareSlack`. With many requests per
-  window either can fail the share gap. So can sessions with far more than 10
+  window either can fail the share gap. So can affinity keys with far more than 10
   requests per window.
+- The version of an affinity key depends only on its value and the shares. If a few
+  tenants send most requests, the share can miss in every sample, and a healthy canary
+  is rejected. A tenant key needs about one active tenant of similar size per 10
+  requests in a window: 70 at 700 requests.
 - `abort` has no effect after `Switching`. To go back, set `deploymentRef` to
   the previous Deployment.
 - Deleting the InferenceCanary leaves the split, labels, and replicas as they are.

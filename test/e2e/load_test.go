@@ -19,9 +19,9 @@ import (
 )
 
 const (
-	sessions        = 24
-	sharedDocuments = 40
-	thinkTime       = 800 * time.Millisecond
+	sessions  = 24
+	tenants   = 40
+	thinkTime = 800 * time.Millisecond
 )
 
 type message struct {
@@ -29,20 +29,21 @@ type message struct {
 	Content string `json:"content"`
 }
 
-// load sends chats that share long documents, so a version with a cold KV cache
-// answers slower until it has seen them.
+// load sends chats of tenants that each have one long document, so a version with
+// a cold KV cache answers slower until it has seen the documents of its tenants.
 type load struct {
-	url    string
-	turns  int
-	paused atomic.Bool
+	url          string
+	tenantHeader string
+	turns        int
+	paused       atomic.Bool
 
 	mutex     sync.Mutex
 	revisions map[string]int
 	errors    map[string]int
 }
 
-func startLoad(t *testing.T, url string, turns int) *load {
-	l := &load{url: url, turns: turns, revisions: map[string]int{}, errors: map[string]int{}}
+func startLoad(t *testing.T, url, tenantHeader string, turns int) *load {
+	l := &load{url: url, tenantHeader: tenantHeader, turns: turns, revisions: map[string]int{}, errors: map[string]int{}}
 	ctx, stop := context.WithCancel(context.Background())
 	var running sync.WaitGroup
 	for range sessions {
@@ -65,13 +66,17 @@ func startLoad(t *testing.T, url string, turns int) *load {
 
 func (l *load) chat(ctx context.Context) {
 	id := fmt.Sprintf("%016x", rand.Uint64())
+	number := rand.IntN(tenants)
+	// The router hashes the name to choose a version. These names give the canary
+	// 8 tenants at 20% and 20 at 50%; others can miss the share in every sample.
+	tenant := fmt.Sprintf("t%d", number)
 	// At four bytes per token, as the router estimates, it tracks as many
 	// documents per pod as the simulator caches.
-	document := strings.Repeat(fmt.Sprintf("doc%d is on ", rand.IntN(sharedDocuments)), 400)
+	document := strings.Repeat(fmt.Sprintf("doc%d is on ", number), 400)
 	messages := []message{{"system", document}}
 	for turn := range l.turns {
 		messages = append(messages, message{"user", fmt.Sprintf("session %s question %d", id, turn)})
-		revision, err := l.ask(ctx, id, messages)
+		revision, err := l.ask(ctx, id, tenant, messages)
 		if ctx.Err() != nil {
 			return
 		}
@@ -85,7 +90,7 @@ func (l *load) chat(ctx context.Context) {
 	}
 }
 
-func (l *load) ask(ctx context.Context, session string, messages []message) (revision string, err error) {
+func (l *load) ask(ctx context.Context, session, tenant string, messages []message) (revision string, err error) {
 	body, err := json.Marshal(map[string]any{"model": "sim", "messages": messages, "max_tokens": 20, "stream": true})
 	if err != nil {
 		return "", err
@@ -96,6 +101,7 @@ func (l *load) ask(ctx context.Context, session string, messages []message) (rev
 	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("X-Session-Id", session)
+	request.Header.Set(l.tenantHeader, tenant)
 	response, err := apiServer.Do(request)
 	if err != nil {
 		return "", err
