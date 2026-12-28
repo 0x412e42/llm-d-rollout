@@ -126,15 +126,19 @@ func (t *tick) holdBelowStable(hitRate, required float64) {
 		return
 	}
 	t.state.BelowStableHitRate = true
-	t.warn("CanaryBelowStableHitRate", fmt.Sprintf("the canary hit rate settled at %.1f%%, at least %.1f%% is required",
+	t.warn("CanaryBelowStableHitRate", fmt.Sprintf("the canary hit rate is %.1f%%, at least %.1f%% is required",
 		100*hitRate, 100*required))
 }
 
 func (t *tick) warmUpTarget(step WarmUp) string {
 	if t.state.BelowStableHitRate {
-		return fmt.Sprintf("the canary hit rate to reach %d%% of stable", step.MinHitRatePercent)
+		return hitRateTarget(step.MinHitRatePercent)
 	}
 	return "the canary cache to warm up"
+}
+
+func hitRateTarget(percent int) string {
+	return fmt.Sprintf("the canary hit rate to reach %d%% of stable", percent)
 }
 
 func (t *tick) settledHitRate(ctx context.Context, subject Subject) (hitRate float64, settled bool, err error) {
@@ -161,9 +165,17 @@ func (t *tick) analyze(ctx context.Context, step Analyze) error {
 	if t.state.StableSince.After(comparableSince) {
 		comparableSince = t.state.StableSince
 	}
+	minHitRatePercent := 0
+	if step.Check == CheckLatency {
+		minHitRatePercent = t.spec.warmUpBefore(t.state.Step).MinHitRatePercent
+	}
 	next := t.nextSample(comparableSince.Add(t.spec.Window), step.Interval)
 	if t.now.Before(next) {
-		t.waitUntil(next, fmt.Sprintf("analysis sample %d of %d", t.state.Samples+1, step.Count))
+		target := fmt.Sprintf("analysis sample %d of %d", t.state.Samples+1, step.Count)
+		if t.state.BelowStableHitRate {
+			target = hitRateTarget(minHitRatePercent)
+		}
+		t.waitUntil(next, target)
 		return nil
 	}
 	stable := t.snapshot.Deployments[t.state.Stable.Deployment]
@@ -177,6 +189,14 @@ func (t *tick) analyze(ctx context.Context, step Analyze) error {
 	t.waitUntil(t.now.Add(step.Interval), "the next analysis sample")
 
 	result, detail := evaluate(step.Check, t.spec.Limits, t.state.AppliedPercent, comparison)
+	required := comparison.Stable.HitRate * float64(minHitRatePercent) / 100
+	if result == verdictPass && comparison.Canary.HitRate < required {
+		t.state.Inconclusive++
+		t.waitUntil(t.now.Add(step.Interval), hitRateTarget(minHitRatePercent))
+		t.holdBelowStable(comparison.Canary.HitRate, required)
+		return nil
+	}
+	t.state.BelowStableHitRate = false
 	if result == verdictInconclusive {
 		t.recordInconclusive(step, detail)
 		return nil

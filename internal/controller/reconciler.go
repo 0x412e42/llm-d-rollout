@@ -185,6 +185,7 @@ func setConditions(canary *v1alpha1.InferenceCanary, outcome rollout.Outcome, ti
 	set(conditionProgressing, phase.Active(), reason, canary.Status.Message)
 
 	switch {
+	case tickErr != nil:
 	case !outcome.State.PausedAt.IsZero():
 		set(conditionPaused, true, "Requested", "spec.paused is set")
 	case !outcome.State.DisruptedAt.IsZero():

@@ -28,8 +28,8 @@ const routerConfigKey = "default-plugins.yaml"
 // A document of the load takes 76 cache blocks.
 const (
 	ampleCache = "65536"
-	// tightCache holds 13 of the 20 documents that the canary gets at 50%: two
-	// pods can share them, one cannot hold them all.
+	// tightCache holds 13 documents. The canary gets 8 at 20% and 20 at 50%, which
+	// two pods can share but one cannot hold.
 	tightCache = "1024"
 )
 

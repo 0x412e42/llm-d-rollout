@@ -135,15 +135,27 @@ func (n Namespace) Status() v1alpha1.InferenceCanaryStatus {
 func (n Namespace) WaitForEvent(reason string) {
 	n.T.Helper()
 	WaitFor(n.T, 10*time.Second, func() error {
-		var events eventsv1.EventList
-		if err := n.Kube.List(n.T.Context(), &events, client.InNamespace(n.Name)); err != nil {
-			return err
-		}
-		if slices.ContainsFunc(events.Items, func(e eventsv1.Event) bool { return e.Reason == reason }) {
+		if found := n.events(reason); len(found) > 0 {
 			return nil
 		}
 		return fmt.Errorf("no %s event", reason)
 	})
+}
+
+func (n Namespace) AssertNoEvent(reason string) {
+	n.T.Helper()
+	for _, event := range n.events(reason) {
+		n.T.Errorf("unexpected event %s: %s", reason, event.Note)
+	}
+}
+
+func (n Namespace) events(reason string) []eventsv1.Event {
+	n.T.Helper()
+	var events eventsv1.EventList
+	if err := n.Kube.List(n.T.Context(), &events, client.InNamespace(n.Name)); err != nil {
+		n.T.Fatal(err)
+	}
+	return slices.DeleteFunc(events.Items, func(e eventsv1.Event) bool { return e.Reason != reason })
 }
 
 func (n Namespace) AssertReplicas(want map[string]int32) {

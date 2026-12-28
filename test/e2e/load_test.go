@@ -29,13 +29,16 @@ type message struct {
 	Content string `json:"content"`
 }
 
-// load sends chats of tenants that each have one long document, so a version with
-// a cold KV cache answers slower until it has seen the documents of its tenants.
+// load sends chats of tenants that each have their own long documents, so a
+// version with a cold KV cache answers slower until it has seen those of its tenants.
 type load struct {
 	url          string
 	tenantHeader string
 	turns        int
-	paused       atomic.Bool
+	// active is how many of the sessions send requests.
+	active atomic.Int32
+	// documents is how many documents each tenant uses.
+	documents atomic.Int32
 
 	mutex     sync.Mutex
 	revisions map[string]int
@@ -44,12 +47,14 @@ type load struct {
 
 func startLoad(t *testing.T, url, tenantHeader string, turns int) *load {
 	l := &load{url: url, tenantHeader: tenantHeader, turns: turns, revisions: map[string]int{}, errors: map[string]int{}}
+	l.active.Store(sessions)
+	l.documents.Store(1)
 	ctx, stop := context.WithCancel(context.Background())
 	var running sync.WaitGroup
-	for range sessions {
+	for session := range int32(sessions) {
 		running.Go(func() {
 			for ctx.Err() == nil {
-				if l.paused.Load() {
+				if session >= l.active.Load() {
 					time.Sleep(thinkTime)
 					continue
 				}
@@ -72,7 +77,8 @@ func (l *load) chat(ctx context.Context) {
 	tenant := fmt.Sprintf("t%d", number)
 	// At four bytes per token, as the router estimates, it tracks as many
 	// documents per pod as the simulator caches.
-	document := strings.Repeat(fmt.Sprintf("doc%d is on ", number), 400)
+	documentID := number + tenants*rand.IntN(int(l.documents.Load()))
+	document := strings.Repeat(fmt.Sprintf("doc%d is on ", documentID), 400)
 	messages := []message{{"system", document}}
 	for turn := range l.turns {
 		messages = append(messages, message{"user", fmt.Sprintf("session %s question %d", id, turn)})

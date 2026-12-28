@@ -97,6 +97,9 @@ func (a Analysis) stats(ctx context.Context, subject rollout.Subject, window tim
 		return rollout.Stats{}, err
 	}
 	stats := rollout.Stats{Requests: selected, ErrorRate: ratio(max(0, selected-completed), selected)}
+	if stats.HitRate, err = a.hitRate(ctx, subject, window, at); err != nil {
+		return rollout.Stats{}, err
+	}
 	if stats.ITL, err = a.quantile(ctx, "vllm:inter_token_latency_seconds", subject, window, at); err != nil {
 		return rollout.Stats{}, err
 	}
@@ -106,26 +109,31 @@ func (a Analysis) stats(ctx context.Context, subject rollout.Subject, window tim
 	return stats, nil
 }
 
-func (a Analysis) Warm(ctx context.Context, canary rollout.Subject, window time.Duration, windows int) ([]rollout.CacheSample, error) {
+func (a Analysis) Warm(ctx context.Context, subject rollout.Subject, window time.Duration, windows int) ([]rollout.CacheSample, error) {
 	now := a.Now()
 	samples := make([]rollout.CacheSample, 0, windows)
 	for i := windows - 1; i >= 0; i-- {
 		at := now.Add(-time.Duration(i) * window)
-		requests, err := a.scalar(ctx, a.completed(canary, window), at)
+		requests, err := a.scalar(ctx, a.completed(subject, window), at)
 		if err != nil {
 			return nil, err
 		}
-		hits, err := a.scalar(ctx, a.engineIncrease("vllm:prefix_cache_hits_total", canary, "", window), at)
+		hitRate, err := a.hitRate(ctx, subject, window, at)
 		if err != nil {
 			return nil, err
 		}
-		queries, err := a.scalar(ctx, a.engineIncrease("vllm:prefix_cache_queries_total", canary, "", window), at)
-		if err != nil {
-			return nil, err
-		}
-		samples = append(samples, rollout.CacheSample{Requests: requests, HitRate: ratio(hits, queries)})
+		samples = append(samples, rollout.CacheSample{Requests: requests, HitRate: hitRate})
 	}
 	return samples, nil
+}
+
+func (a Analysis) hitRate(ctx context.Context, subject rollout.Subject, window time.Duration, at time.Time) (float64, error) {
+	hits, err := a.scalar(ctx, a.engineIncrease("vllm:prefix_cache_hits_total", subject, "", window), at)
+	if err != nil {
+		return 0, err
+	}
+	queries, err := a.scalar(ctx, a.engineIncrease("vllm:prefix_cache_queries_total", subject, "", window), at)
+	return ratio(hits, queries), err
 }
 
 func (a Analysis) increase(metric, matchers string, window time.Duration) string {

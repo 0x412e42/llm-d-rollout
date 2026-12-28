@@ -48,7 +48,13 @@ func TestRollouts(t *testing.T) {
 		testStableDisruption(t, "stable-crashed", func(p *pool, pod corev1.Pod) { p.crashContainer(pod, "sim") })
 	})
 	t.Run("router_restarts_do_not_fail_a_healthy_canary", testRouterRestarts)
-	t.Run("rollout_without_traffic_is_held", testTrafficGap)
+	t.Run("rollout_without_traffic_is_held", func(t *testing.T) {
+		testTrafficGap(t, "traffic-gap", 0, "needs 20 requests per version")
+	})
+	t.Run("low_traffic_is_inconclusive", func(t *testing.T) {
+		testTrafficGap(t, "low-traffic", 4, "too few to judge a share")
+	})
+	t.Run("canary_that_outgrows_its_cache_is_held_until_it_recovers", testHitRateGap)
 	t.Run("rollback_finishes_without_the_router", testUnacknowledgedRollback)
 	t.Run("canary_with_a_small_cache_is_retried_with_more_replicas", testRetryAfterWarmUpTimeout)
 }
@@ -57,8 +63,10 @@ func testPromotion(t *testing.T) {
 	t.Parallel()
 	p := newPool(t, "healthy", chats)
 	p.StartRollout("sim-v2")
-	p.WaitForPhase(10*time.Minute, "ScalingUp", "Switching", "Draining")
-	p.killController()
+	for _, phase := range []string{"Switching", "Draining"} {
+		p.WaitForPhase(10*time.Minute, phase)
+		p.killController()
+	}
 	p.WaitForStatus(4*time.Minute, promoted)
 
 	p.AssertReplicas(map[string]int32{"sim-v1": 0, "sim-v2": 2})
@@ -140,12 +148,13 @@ func (p *pool) waitForRouterHold() {
 	}
 }
 
-func testTrafficGap(t *testing.T) {
+func testTrafficGap(t *testing.T, namespace string, activeSessions int32, detail string) {
 	t.Parallel()
-	p := newPool(t, "traffic-gap", chats)
+	p := newPool(t, namespace, chats)
 	p.StartRollout("sim-v2")
 	p.WaitForStatus(10*time.Minute, reached(firstLatencyCheck))
-	p.load.paused.Store(true)
+	p.load.active.Store(activeSessions)
+	p.WaitForStatus(5*time.Minute, func(s v1alpha1.InferenceCanaryStatus) bool { return strings.Contains(s.Message, detail) })
 	p.WaitForStatus(3*time.Minute, func(s v1alpha1.InferenceCanaryStatus) bool {
 		paused := meta.FindStatusCondition(s.Conditions, "Paused")
 		return s.Samples.Inconclusive >= 3 && paused != nil && paused.Reason == "InsufficientData"
@@ -154,9 +163,36 @@ func testTrafficGap(t *testing.T) {
 	if status := p.Status(); status.CurrentStep != firstLatencyCheck || status.AppliedPercent != 20 {
 		t.Errorf("held at step %d with %d%%, want step %d with 20%%", status.CurrentStep, status.AppliedPercent, firstLatencyCheck)
 	}
-	p.load.paused.Store(false)
+	p.load.active.Store(sessions)
 	p.WaitForStatus(12*time.Minute, promoted)
 	p.AssertReplicas(map[string]int32{"sim-v1": 0, "sim-v2": 2})
+	p.AssertNoEvent("AnalysisSampleFailed")
+}
+
+func testHitRateGap(t *testing.T) {
+	t.Parallel()
+	p := newPool(t, "hit-rate-gap", workload{canaryCache: tightCache, turns: 1})
+	p.UpdateSpec(func(s *v1alpha1.InferenceCanarySpec) {
+		// Random documents make the hit rate of a full cache noisy.
+		s.Analysis.WarmUpTolerancePercent = new(int32(10))
+	})
+	p.StartRollout("sim-v2")
+	p.WaitForStatus(10*time.Minute, reached(firstLatencyCheck))
+	// Without this, the misses would fail the TTFT check first.
+	p.reconfigureSimulators("v2", `{"latencies":{"prefill-time-per-token":"0s"}}`)
+	p.load.documents.Store(5)
+	p.WaitForStatus(5*time.Minute, func(s v1alpha1.InferenceCanaryStatus) bool {
+		paused := meta.FindStatusCondition(s.Conditions, "Paused")
+		return s.Samples.Inconclusive >= 3 && paused != nil && paused.Reason == "CanaryBelowStableHitRate"
+	})
+	p.WaitForEvent("CanaryBelowStableHitRate")
+	if status := p.Status(); status.CurrentStep != firstLatencyCheck || status.AppliedPercent != 20 {
+		t.Errorf("held at step %d with %d%%, want step %d with 20%%", status.CurrentStep, status.AppliedPercent, firstLatencyCheck)
+	}
+	p.load.documents.Store(1)
+	p.WaitForStatus(12*time.Minute, promoted)
+	p.AssertReplicas(map[string]int32{"sim-v1": 0, "sim-v2": 2})
+	p.AssertNoEvent("AnalysisSampleFailed")
 }
 
 func testUnacknowledgedRollback(t *testing.T) {
@@ -187,7 +223,7 @@ func testStableDisruption(t *testing.T, namespace string, disrupt func(*pool, co
 	disrupt(p, p.anyPod(client.MatchingLabels{"revision": "v1"}))
 	p.WaitForStatus(time.Minute, func(s v1alpha1.InferenceCanaryStatus) bool { return s.DisruptedAt != nil })
 	p.WaitForStatus(10*time.Minute, func(s v1alpha1.InferenceCanaryStatus) bool { return s.DisruptedAt == nil })
-	p.WaitForEvent("StableWarm")
+	p.WaitForEvent("StableDisrupted")
 	p.WaitForStatus(12*time.Minute, promoted)
 	p.AssertReplicas(map[string]int32{"sim-v1": 0, "sim-v2": 2})
 }

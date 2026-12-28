@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"slices"
 	"time"
 )
 
@@ -17,7 +18,8 @@ const (
 	// CheckHealth compares signals that do not depend on the KV cache: ITL,
 	// errors, overflow, and the gap between set and observed share.
 	CheckHealth Check = "Health"
-	// CheckLatency adds TTFT to CheckHealth and is valid only on a warm canary.
+	// CheckLatency adds TTFT to CheckHealth and is valid only on a warm canary. It
+	// cannot pass while the canary's hit rate is too far below stable.
 	CheckLatency Check = "Latency"
 )
 
@@ -122,6 +124,15 @@ func (s Spec) Validate() error {
 
 func (s Spec) plateauTime() time.Duration {
 	return WarmUpWindows * s.Window
+}
+
+func (s Spec) warmUpBefore(index int) WarmUp {
+	for _, step := range slices.Backward(s.Steps[:index]) {
+		if step.WarmUp != nil {
+			return *step.WarmUp
+		}
+	}
+	return WarmUp{}
 }
 
 func (s Spec) stepsHash() string {
