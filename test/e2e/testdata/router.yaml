@@ -58,7 +58,7 @@ data:
           affinity:
             mode: prefix
             sources:
-            - header: x-session-id
+            - header: x-tenant-id
     - type: queue-scorer
     - type: prefix-cache-scorer
     - type: metrics-data-source
@@ -600,7 +600,7 @@ spec:
         llm-d-router-standalone: router-epp
         llm-d.ai/igw-mode: llm-d-router-standalone
       annotations:
-        checksum/config: 6b48eda875865776bcf4899fe6bd7f66f725a8924f12678479ff2aeefb8100fc
+        checksum/config: 12b7effd569d860939f7ef3a94004ccabae2c0bfba04c5bebff1e299e0684602
         e2e/port: "9090"
         e2e/scrape: "true"
     spec:

@@ -31,7 +31,7 @@ router:
               affinity:
                 mode: prefix
                 sources:
-                - header: x-session-id
+                - header: x-tenant-id
         - type: queue-scorer
         - type: prefix-cache-scorer
         - type: metrics-data-source

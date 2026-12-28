@@ -14,6 +14,7 @@ import (
 
 	"github.com/prometheus/common/expfmt"
 	"github.com/prometheus/common/model"
+	"go.yaml.in/yaml/v3"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	eventsv1 "k8s.io/api/events/v1"
@@ -22,12 +23,14 @@ import (
 	"llm-d-rollout/test/internal/testkube"
 )
 
+const routerConfigKey = "default-plugins.yaml"
+
 // A document of the load takes 76 cache blocks.
 const (
 	ampleCache = "65536"
-	// tightCache holds 26 of the 40 documents: two pods can share them, one
-	// cannot hold them all.
-	tightCache = "2048"
+	// tightCache holds 13 of the 20 documents that the canary gets at 50%: two
+	// pods can share them, one cannot hold them all.
+	tightCache = "1024"
 )
 
 type workload struct {
@@ -57,7 +60,7 @@ func newPool(t *testing.T, namespace string, w workload) *pool {
 	}
 	p.WaitForPhase(time.Minute, "Stable")
 
-	p.load = startLoad(t, p.proxyURL("services", "router-epp:8081", "/v1/chat/completions"), w.turns)
+	p.load = startLoad(t, p.proxyURL("services", "router-epp:8081", "/v1/chat/completions"), p.affinityHeader(), w.turns)
 	testkube.WaitFor(t, time.Minute, func() error {
 		if served := p.load.served("v1"); served < 500 {
 			return fmt.Errorf("version v1 served %d requests, errors: %v", served, p.load.failures())
@@ -136,17 +139,41 @@ func (p *pool) crashContainer(pod corev1.Pod, name string) {
 	}
 }
 
+func (p *pool) affinityHeader() string {
+	p.T.Helper()
+	var config struct {
+		Plugins []struct {
+			Parameters struct {
+				RevisionGating struct {
+					Affinity struct {
+						Sources []struct{ Header string }
+					}
+				} `yaml:"revisionGating"`
+			}
+		}
+	}
+	configMap := testkube.Get(p.Namespace, "router-epp", &corev1.ConfigMap{})
+	if err := yaml.Unmarshal([]byte(configMap.Data[routerConfigKey]), &config); err != nil {
+		p.T.Fatal(err)
+	}
+	for _, plugin := range config.Plugins {
+		for _, source := range plugin.Parameters.RevisionGating.Affinity.Sources {
+			if source.Header != "" {
+				return source.Header
+			}
+		}
+	}
+	p.T.Fatal("the router config has no affinity header")
+	return ""
+}
+
 // blockRouterReloads changes a setting the screener reads only at startup, so it
 // refuses this config and every later one.
 func (p *pool) blockRouterReloads() {
 	p.T.Helper()
-	const key = "default-plugins.yaml"
 	configMap := testkube.Get(p.Namespace, "router-epp", &corev1.ConfigMap{})
-	changed := strings.Replace(configMap.Data[key], "x-session-id", "x-other-id", 1)
-	if changed == configMap.Data[key] {
-		p.T.Fatal("the router config has no x-session-id")
-	}
-	configMap.Data[key] = changed
+	header := p.affinityHeader()
+	configMap.Data[routerConfigKey] = strings.Replace(configMap.Data[routerConfigKey], header, header+"-changed", 1)
 	if err := kube.Update(p.T.Context(), configMap); err != nil {
 		p.T.Fatal(err)
 	}

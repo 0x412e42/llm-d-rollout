@@ -81,6 +81,8 @@ func testRetryAfterWarmUpTimeout(t *testing.T) {
 	p.UpdateSpec(func(s *v1alpha1.InferenceCanarySpec) {
 		// Random documents make the hit rate of a full cache noisy.
 		s.Analysis.WarmUpTolerancePercent = new(int32(10))
+		// At 20% one pod could cache the documents of all its tenants.
+		s.Steps[0].SetWeight = new(int32(50))
 		s.Steps[2].WaitFor.Timeout = metav1.Duration{Duration: 3 * time.Minute}
 	})
 	p.StartRollout("sim-v2")
