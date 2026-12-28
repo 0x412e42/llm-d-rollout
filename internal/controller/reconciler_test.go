@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -88,11 +89,12 @@ func scalingUpCanary() *v1alpha1.InferenceCanary {
 			StableDisruption: v1alpha1.StableDisruption{Timeout: metav1.Duration{Duration: time.Hour}},
 		},
 		Status: v1alpha1.InferenceCanaryStatus{
-			Phase:          string(rollout.PhaseScalingUp),
-			Stable:         &v1alpha1.RevisionStatus{Deployment: "v1", Version: "1"},
-			Canary:         &v1alpha1.RevisionStatus{Deployment: "v2", Version: "2"},
-			AppliedPercent: 50,
-			StepStartedAt:  &metav1.Time{Time: time.Now()},
+			Phase:           string(rollout.PhaseScalingUp),
+			Stable:          &v1alpha1.RevisionStatus{Deployment: "v1", Version: "1"},
+			Canary:          &v1alpha1.RevisionStatus{Deployment: "v2", Version: "2"},
+			AppliedPercent:  50,
+			StableInstances: []v1alpha1.PodInstance{{Name: "v1-0"}},
+			StepStartedAt:   &metav1.Time{Time: time.Now()},
 		},
 	}
 }
@@ -181,6 +183,20 @@ func TestPausedReasonExplainsTheHold(t *testing.T) {
 				t.Errorf("Paused = %s with reason %s, want True with %s", paused.Status, paused.Reason, test.want)
 			}
 		})
+	}
+}
+
+func TestFailedTickKeepsThePausedReason(t *testing.T) {
+	canary := &v1alpha1.InferenceCanary{}
+	state := rollout.State{Phase: rollout.PhaseProgressing}
+	setConditions(canary, rollout.Outcome{State: state, RouterCold: true}, nil)
+	setConditions(canary, rollout.Outcome{State: state}, errors.New("prometheus is down"))
+	paused := meta.FindStatusCondition(canary.Status.Conditions, conditionPaused)
+	if paused.Status != metav1.ConditionTrue || paused.Reason != "RouterRestarted" {
+		t.Errorf("Paused = %s with reason %s, want True with RouterRestarted", paused.Status, paused.Reason)
+	}
+	if !meta.IsStatusConditionTrue(canary.Status.Conditions, conditionDegraded) {
+		t.Error("the error is not reported as Degraded")
 	}
 }
 

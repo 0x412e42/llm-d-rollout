@@ -107,13 +107,14 @@ type State struct {
 	StableInstances []Instance
 	// StableSince is when the stable pods last changed or became warm.
 	StableSince time.Time
-	// DisruptedAt is when the current hold for cold stable pods began.
+	// DisruptedAt is when the current hold for cold stable pods began. Every
+	// rollout starts with one.
 	DisruptedAt time.Time
 	ColdPods    []string
 	// StableHitRatePercent is the cache hit rate before DisruptedAt, or 0 if
 	// there was too little traffic to tell.
 	StableHitRatePercent int
-	// BelowStableHitRate holds the canary at a plateau that is too low.
+	// BelowStableHitRate holds the canary while its hit rate is too low.
 	BelowStableHitRate bool
 
 	// RouterInstances are the router pods that have been Ready. Any other one

@@ -54,6 +54,8 @@ func TestCompare(t *testing.T) {
 		{[]string{"selection_total", `revision="2"`}, 90},
 		{[]string{"request_success_total", `pod=~"v1-a|v1-b"`}, 910},
 		{[]string{"request_success_total", `pod=~"v2-a"`}, 45},
+		{[]string{"prefix_cache_hits_total", `pod=~"v2-a"`}, 30},
+		{[]string{"prefix_cache_queries_total", `pod=~"v2-a"`}, 60},
 		{[]string{"inter_token_latency", "v2-a"}, 0.02},
 		{[]string{"time_to_first_token", "v2-a"}, math.NaN()},
 	})
@@ -66,6 +68,9 @@ func TestCompare(t *testing.T) {
 	}
 	if got.Stable.ErrorRate != 0 || got.Canary.ErrorRate != 0.5 {
 		t.Errorf("error rates %v and %v, want 0 and 0.5", got.Stable.ErrorRate, got.Canary.ErrorRate)
+	}
+	if got.Stable.HitRate != 0 || got.Canary.HitRate != 0.5 {
+		t.Errorf("hit rates %v and %v, want 0 and 0.5", got.Stable.HitRate, got.Canary.HitRate)
 	}
 	if got.Canary.ITL == nil || *got.Canary.ITL != 0.02 {
 		t.Errorf("ITL = %v, want 0.02", got.Canary.ITL)

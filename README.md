@@ -61,18 +61,21 @@ repeats idempotent work and continues.
 
 Give the last step as many `canaryReplicas` as `stableReplicas`, followed by `waitFor`: pods added in `ScalingUp` are not warmed up.
 
-A cold stable cache makes the canary look better than it is. If a stable pod
-starts, or its main container restarts, before `Switching`, the rollout holds
-with the `Paused` condition reason `StableDisrupted`. It continues by itself, and
-repeats the samples of the current step, once the hit rate of each of those pods:
+A cold stable cache makes the canary look better than it is. So the canary gets no
+pods or traffic until the hit rate of every stable pod has reached a plateau. If stable
+has been warm for three windows, this takes no time. After that, and before
+`Switching`, the rollout holds whenever a stable pod starts or its main container
+restarts. It continues by itself, and repeats the samples of the current step, once the
+hit rate of each of those pods:
 
 - has reached a plateau, and
 - is at least `stableDisruption.minHitRatePercent`, 80 by default, of the hit rate
   of the stable pods that kept running. If none did, it is compared with stable
   before the disruption.
 
-If that takes longer than `stableDisruption.timeout`, 1h by default, it rolls
-back. `spec.paused` stops this timeout too, and has none of its own.
+Both holds have the `Paused` condition reason `StableDisrupted`. If one takes longer
+than `stableDisruption.timeout`, 1h by default, the rollout rolls back. `spec.paused`
+stops this timeout too, and has none of its own.
 
 EPP keeps its index of the caches in memory. After it restarts, requests miss the
 cache on both versions until it has learned the index again. When an EPP pod or its
@@ -88,8 +91,14 @@ lower plateau holds the share with the `Paused` condition reason
 Set 0 to accept any plateau. Without enough stable traffic to compare with, as at
 `setWeight: 100`, a plateau is enough.
 
-How long this takes also depends on `revisionGating.affinity` of the screener, which
-the controller does not read. The finer the key, the more prefixes the canary has to
+`analyze: Latency` needs that hit rate too. While the canary is below the
+`minHitRatePercent` of the preceding `waitFor`, samples are inconclusive: they cannot
+pass, and the share is held with the same reason. A sample whose TTFT, ITL, errors,
+overflow, or share is out of bounds still fails. `analyze: Health` ignores the hit rate,
+because it usually runs before `waitFor`.
+
+How long the canary takes to warm up also depends on `revisionGating.affinity` of the
+screener, which the controller does not read. The finer the key, the more prefixes the canary has to
 cache. With a session key, sessions that share a long prompt go to both versions, so
 the canary needs nearly every prompt even at a low weight. With a tenant key it needs
 only the prompts of its own tenants.
@@ -112,8 +121,7 @@ a version was rolled back. Every cause rejects the version, except four:
 - `RouterWarmUpFailed`: the hit rates did not settle after EPP restarted, often
   because a version had fewer than `minRequests` per window.
 - `StableWarmUpFailed`: stable pods stayed cold, which says nothing about the
-  canary. Check that stable is warm before a retry: a new rollout takes its Ready
-  pods as warm.
+  canary. Usually a pod had fewer than `minRequests` per window.
 - `WarmUpTimeout`: the canary's hit rate did not plateau, or stayed too far below
   stable, for `waitFor.timeout`.
   Usually it cannot hold the working set at its share and replica count. Raise
@@ -158,7 +166,8 @@ controller is gone, and are removed the same way.
 | TTFT p95 | `vllm:time_to_first_token_seconds` | after `waitFor: Warm` |
 
 A sample with fewer than `minRequests` per version does not count. The rollout
-holds its share until there is enough traffic.
+holds its share until there is enough traffic, without a time limit. The same goes for
+a `Latency` sample with a low hit rate.
 
 The observed share, counted before overflow, may differ from the share `p` that was
 set by `2 * sqrt(p * (1 - p) * 10 / requests)`: 12 points at 50% and 700 requests per
@@ -190,8 +199,9 @@ to one version.
 - Deleting the InferenceCanary leaves the split, labels, and replicas as they are.
 - An HPA on the canary or on the previous Deployment conflicts with scaling. An
   HPA on stable holds the rollout each time it adds a pod, until that pod is warm.
-- A restarted stable pod counts as warm only after `minRequests` in each of three
-  windows. With less traffic per pod the hold ends in a rollback.
+- A stable pod counts as warm only after `minRequests` in each of three windows. With
+  less traffic per pod no rollout starts, and one in progress does not survive a
+  restart of the pod: the hold ends in a rollback.
 - If all stable pods restarted, and stable had fewer than `minRequests` in the
   three windows before, there is no hit rate to compare with. A plateau is then
   enough.

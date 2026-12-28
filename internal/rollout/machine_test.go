@@ -31,6 +31,7 @@ type pool struct {
 
 	canaryITL    float64
 	canaryErrors float64
+	canaryTTFT   float64
 	requests     float64
 	neverWarm    bool
 	compared     []int
@@ -50,7 +51,7 @@ type pool struct {
 }
 
 func newPool(t *testing.T) *pool {
-	p := &pool{t: t, now: start, routerUp: true, router: []Pod{{Instance: Instance{Name: "epp", UID: "epp"}, Ready: true}}, canaryITL: 0.01, requests: 100,
+	p := &pool{t: t, now: start, routerUp: true, router: []Pod{{Instance: Instance{Name: "epp", UID: "epp"}, Ready: true}}, canaryITL: 0.01, canaryTTFT: 0.1, requests: 100,
 		protected: map[string]Protection{}, coldSince: map[string]time.Time{}, restartedHitRate: warmHitRate, canaryHitRate: warmHitRate, deployments: map[string]*Deployment{
 			"v1": {Name: "v1", Version: "1", Replicas: 3},
 			"v2": {Name: "v2", Version: "2"},
@@ -178,18 +179,18 @@ func (p *pool) restartRouter() {
 	p.routerColdSince = p.now
 }
 
-func (p *pool) Compare(context.Context, Subject, Subject, time.Duration) (Comparison, error) {
+func (p *pool) Compare(_ context.Context, stable, canary Subject, _ time.Duration) (Comparison, error) {
 	if p.loaded != p.written {
 		p.t.Error("analysis ran before the router loaded the share")
 	}
 	p.compared = append(p.compared, p.loaded)
 	stableITL, stableTTFT, canaryTTFT := 0.01, 0.1, 0.9
 	if p.now.Sub(p.writtenAt) > warmUpTime && p.now.Sub(p.routerColdSince) > warmUpTime {
-		canaryTTFT = 0.1
+		canaryTTFT = p.canaryTTFT
 	}
 	return Comparison{
-		Stable:        Stats{Requests: p.requests, ITL: &stableITL, TTFT: &stableTTFT},
-		Canary:        Stats{Requests: p.requests, ErrorRate: p.canaryErrors, ITL: &p.canaryITL, TTFT: &canaryTTFT},
+		Stable:        Stats{Requests: p.requests, HitRate: p.averageHitRate(stable, p.now), ITL: &stableITL, TTFT: &stableTTFT},
+		Canary:        Stats{Requests: p.requests, HitRate: p.averageHitRate(canary, p.now), ErrorRate: p.canaryErrors, ITL: &p.canaryITL, TTFT: &canaryTTFT},
 		Drawn:         10 * p.requests,
 		ObservedShare: float64(p.loaded) / 100,
 	}, nil
@@ -203,17 +204,21 @@ func (p *pool) Warm(_ context.Context, subject Subject, window time.Duration, wi
 	samples := make([]CacheSample, windows)
 	for i := range samples {
 		at := p.now.Add(-time.Duration(windows-1-i) * window)
-		total := 0.0
-		for _, pod := range subject.Pods {
-			total += p.hitRate(pod, at)
-		}
-		rate := total / float64(len(subject.Pods))
+		rate := p.averageHitRate(subject, at)
 		if p.neverWarm {
 			rate = float64(i%2) * 0.5
 		}
 		samples[i] = CacheSample{Requests: requests, HitRate: rate}
 	}
 	return samples, nil
+}
+
+func (p *pool) averageHitRate(subject Subject, at time.Time) float64 {
+	total := 0.0
+	for _, pod := range subject.Pods {
+		total += p.hitRate(pod, at)
+	}
+	return total / float64(len(subject.Pods))
 }
 
 func (p *pool) hitRate(pod string, at time.Time) float64 {
@@ -509,6 +514,18 @@ func TestInsufficientTrafficHoldsTheShare(t *testing.T) {
 	r.until(promoted)
 }
 
+func TestRollbackEndsTheHoldForInsufficientTraffic(t *testing.T) {
+	r := &run{pool: newPool(t), spec: testSpec()}
+	r.until(func(s State) bool { return s.Step == 1 })
+	r.pool.requests = 1
+	r.until(func(s State) bool { return s.Inconclusive > 0 })
+	r.spec.Abort = true
+	r.until(inPhase(PhaseRollingBack))
+	if r.state.Inconclusive != 0 {
+		t.Errorf("%d inconclusive samples left after the rollback began, want 0", r.state.Inconclusive)
+	}
+}
+
 func TestPauseHoldsTheStepAndItsTimeout(t *testing.T) {
 	r := &run{pool: newPool(t), spec: testSpec()}
 	r.until(func(s State) bool { return s.Step == 2 })
@@ -537,7 +554,8 @@ func TestColdStablePodsHoldTheRolloutUntilWarm(t *testing.T) {
 			r.until(func(s State) bool { return s.Step == 3 && s.Samples == 1 })
 			disruptedAt := r.pool.now
 			disrupt(r.pool)
-			r.until(func(State) bool { return slices.Contains(r.events, "StableWarm") })
+			r.until(func(s State) bool { return !s.DisruptedAt.IsZero() })
+			r.until(func(s State) bool { return s.DisruptedAt.IsZero() })
 			warmAt := r.pool.now
 			if held := warmAt.Sub(disruptedAt); held < warmUpTime {
 				t.Errorf("held for %s, but warming up takes %s", held, warmUpTime)
@@ -570,7 +588,7 @@ func TestAnotherRestartExtendsTheHold(t *testing.T) {
 	if !r.state.DisruptedAt.Equal(first) {
 		t.Error("another restart must not extend the timeout")
 	}
-	r.until(func(State) bool { return slices.Contains(r.events, "StableWarm") })
+	r.until(func(s State) bool { return s.DisruptedAt.IsZero() })
 	if held := r.pool.now.Sub(second); held < warmUpTime {
 		t.Errorf("held for %s after the second restart, want at least %s", held, warmUpTime)
 	}
@@ -603,6 +621,7 @@ func TestVersionIsRetriedByHandAfterStableStayedCold(t *testing.T) {
 
 func TestVersionIsRetriedByHandAfterWarmUpTimeout(t *testing.T) {
 	r := &run{pool: newPool(t), spec: testSpec()}
+	r.until(func(s State) bool { return s.Step == 2 })
 	r.pool.neverWarm = true
 	r.until(inPhase(PhaseRolledBack))
 	r.pool.neverWarm = false
@@ -648,6 +667,7 @@ func TestLowCanaryHitRateIsAccepted(t *testing.T) {
 		"above_the_limit": {
 			{SetWeight: &SetWeight{Percent: 10, CanaryReplicas: 1}},
 			{WarmUp: &WarmUp{Interval: 15 * time.Second, Timeout: 15 * time.Minute, MinHitRatePercent: 30}},
+			{Analyze: &Analyze{Check: CheckLatency, Interval: 30 * time.Second, Count: 3}},
 		},
 		"no_stable_traffic_to_compare_with": {
 			{SetWeight: &SetWeight{Percent: 100, CanaryReplicas: 3}},
@@ -772,15 +792,83 @@ func TestRestartWhilePausedHoldsAfterResuming(t *testing.T) {
 	r.until(promoted)
 }
 
-func TestPodThatWasNotReadyAtTheStartIsCold(t *testing.T) {
+func TestCanaryGetsNoTrafficUntilStableIsWarm(t *testing.T) {
+	tests := map[string]struct {
+		prepare func(*pool)
+		held    time.Duration
+	}{
+		"warm":      {func(*pool) {}, 0},
+		"restarted": {func(p *pool) { p.restart(&p.deployments["v1"].Pods[0]) }, warmUpTime},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			r := &run{pool: newPool(t), spec: testSpec()}
+			test.prepare(r.pool)
+			r.until(func(s State) bool { return s.DisruptedAt.IsZero() && s.Phase == PhasePreparing })
+			held := r.pool.now.Sub(start)
+			if held < test.held || held > test.held+r.spec.plateauTime() {
+				t.Errorf("held for %s, want %s and at most %s to see the plateau", held, test.held, r.spec.plateauTime())
+			}
+			if replicas := r.pool.deployments["v2"].Replicas; replicas != 0 {
+				t.Errorf("canary replicas = %d before stable was warm", replicas)
+			}
+			r.until(promoted)
+		})
+	}
+}
+
+func TestRolloutWithoutStableTrafficDoesNotStart(t *testing.T) {
 	r := &run{pool: newPool(t), spec: testSpec()}
-	pod := &r.pool.deployments["v1"].Pods[0]
-	pod.Ready = false
-	r.until(inPhase(PhasePreparing))
-	pod.Ready = true
-	r.pool.coldSince[pod.Name] = r.pool.now
-	r.until(func(s State) bool { return slices.Equal(s.ColdPods, []string{pod.Name}) })
+	r.pool.requests = 1
+	r.until(inPhase(PhaseRolledBack))
+	if slices.Contains(r.events, "WeightSet") {
+		t.Error("the canary got traffic")
+	}
+	r.pool.requests = 100
+	assertRetriedOnlyByHand(t, r, CauseStableWarmUpFailed)
+}
+
+func TestLatencyCheckCannotPassBelowTheHitRateOfStable(t *testing.T) {
+	r := &run{pool: newPool(t), spec: testSpec()}
+	r.until(func(s State) bool { return s.Step == 3 })
+	r.pool.canaryHitRate = warmHitRate / 2
+	later := r.pool.now.Add(time.Hour)
+	r.until(func(State) bool { return r.pool.now.After(later) })
+	if r.state.Step != 3 || r.state.Samples != 0 || r.state.Inconclusive == 0 || !r.state.BelowStableHitRate {
+		t.Errorf("state = %+v, want step 3 held with inconclusive samples only", r.state)
+	}
+	if n := countOf(r.events, "CanaryBelowStableHitRate"); n != 1 {
+		t.Errorf("CanaryBelowStableHitRate reported %d times, want once", n)
+	}
+	r.pool.canaryHitRate = warmHitRate
+	r.until(func(s State) bool { return s.Samples == 1 })
+	if r.state.BelowStableHitRate || r.state.Inconclusive != 0 {
+		t.Errorf("state = %+v, want the hold to end with the first passed sample", r.state)
+	}
 	r.until(promoted)
+}
+
+func TestHealthCheckPassesOnAColdCanary(t *testing.T) {
+	r := &run{pool: newPool(t), spec: testSpec()}
+	health := Step{Analyze: &Analyze{Check: CheckHealth, Interval: 30 * time.Second, Count: 3}}
+	r.spec.Steps = slices.Insert(r.spec.Steps, 5, health)
+	r.until(func(s State) bool { return s.Step == 5 })
+	r.pool.canaryHitRate = 0
+	r.until(func(s State) bool { return s.Step == 6 })
+	if slices.Contains(r.events, "CanaryBelowStableHitRate") {
+		t.Error("a Health check depends on the hit rate")
+	}
+}
+
+func TestSlowFirstTokenFailsDespiteALowHitRate(t *testing.T) {
+	r := &run{pool: newPool(t), spec: testSpec()}
+	r.until(func(s State) bool { return s.Step == 3 })
+	r.pool.canaryHitRate = warmHitRate / 2
+	r.pool.canaryTTFT = 0.5
+	r.until(inPhase(PhaseRolledBack))
+	if r.state.RollbackCause != CauseAnalysisFailed {
+		t.Errorf("cause = %s, want %s", r.state.RollbackCause, CauseAnalysisFailed)
+	}
 }
 
 func TestFewerStablePodsAreNoDisruption(t *testing.T) {

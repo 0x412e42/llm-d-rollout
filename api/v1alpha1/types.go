@@ -71,8 +71,9 @@ type InferenceCanarySpec struct {
 	Abort bool `json:"abort,omitempty"`
 }
 
-// StableDisruption covers stable pods that start or restart during a rollout.
-// The rollout holds until their cache is warm.
+// StableDisruption covers stable pods that start or restart during a rollout,
+// and all of them before its first step. The rollout holds until their cache is
+// warm.
 type StableDisruption struct {
 	// Timeout rolls back when the pods have not warmed up. It also bounds the
 	// wait for the hit rates to settle after a router restart.
@@ -81,7 +82,8 @@ type StableDisruption struct {
 	Timeout metav1.Duration `json:"timeout,omitzero"`
 	// MinHitRatePercent is the cache hit rate each of the pods must reach,
 	// relative to the stable pods that kept running, or to stable before the
-	// disruption if none did. 0 only waits for a plateau.
+	// disruption if none did. 0 only waits for a plateau, and so does the hold
+	// before the first step.
 	// +kubebuilder:default=80
 	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:validation:Maximum=100
@@ -170,14 +172,15 @@ type WaitFor struct {
 
 type Analyze struct {
 	// Check Health compares ITL, errors, overflow, and the share gap. Check
-	// Latency adds TTFT and needs a waitFor after the last setWeight.
+	// Latency adds TTFT and needs a waitFor after the last setWeight. It cannot
+	// pass while the canary's hit rate is below minHitRatePercent of that waitFor.
 	// +kubebuilder:validation:Enum=Health;Latency
 	// +kubebuilder:default=Health
 	Check string `json:"check,omitempty"`
 	// +kubebuilder:default="30s"
 	// +optional
 	Interval metav1.Duration `json:"interval,omitzero"`
-	// Count is the number of samples. Samples with too little traffic do not count.
+	// Count is the number of samples. Inconclusive samples do not count.
 	// +kubebuilder:default=5
 	// +kubebuilder:validation:Minimum=1
 	Count int32 `json:"count,omitempty"`
@@ -281,7 +284,7 @@ type InferenceCanaryStatus struct {
 	ColdPods    []string     `json:"coldPods,omitempty"`
 	// StableHitRatePercent is the cache hit rate before DisruptedAt.
 	StableHitRatePercent int32 `json:"stableHitRatePercent,omitempty"`
-	// BelowStableHitRate is set while the canary's hit rate has settled below
+	// BelowStableHitRate is set while the canary's hit rate is below
 	// waitFor.minHitRatePercent.
 	BelowStableHitRate bool `json:"belowStableHitRate,omitempty"`
 

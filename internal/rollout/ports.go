@@ -55,6 +55,7 @@ type Comparison struct {
 type Stats struct {
 	Requests  float64
 	ErrorRate float64
+	HitRate   float64
 	ITL       *float64
 	TTFT      *float64
 }
@@ -120,12 +121,10 @@ func (d Deployment) revision() Revision {
 	return Revision{Deployment: d.Name, Version: d.Version}
 }
 
-func (d Deployment) readyInstances() []Instance {
+func (d Deployment) instances() []Instance {
 	var instances []Instance
 	for _, pod := range d.Pods {
-		if pod.Ready {
-			instances = append(instances, pod.Instance)
-		}
+		instances = append(instances, pod.Instance)
 	}
 	return instances
 }

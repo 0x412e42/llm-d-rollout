@@ -215,15 +215,17 @@ spec:
               stableDisruption:
                 default: {}
                 description: |-
-                  StableDisruption covers stable pods that start or restart during a rollout.
-                  The rollout holds until their cache is warm.
+                  StableDisruption covers stable pods that start or restart during a rollout,
+                  and all of them before its first step. The rollout holds until their cache is
+                  warm.
                 properties:
                   minHitRatePercent:
                     default: 80
                     description: |-
                       MinHitRatePercent is the cache hit rate each of the pods must reach,
                       relative to the stable pods that kept running, or to stable before the
-                      disruption if none did. 0 only waits for a plateau.
+                      disruption if none did. 0 only waits for a plateau, and so does the hold
+                      before the first step.
                     format: int32
                     maximum: 100
                     minimum: 0
@@ -250,15 +252,16 @@ spec:
                           default: Health
                           description: |-
                             Check Health compares ITL, errors, overflow, and the share gap. Check
-                            Latency adds TTFT and needs a waitFor after the last setWeight.
+                            Latency adds TTFT and needs a waitFor after the last setWeight. It cannot
+                            pass while the canary's hit rate is below minHitRatePercent of that waitFor.
                           enum:
                           - Health
                           - Latency
                           type: string
                         count:
                           default: 5
-                          description: Count is the number of samples. Samples with
-                            too little traffic do not count.
+                          description: Count is the number of samples. Inconclusive
+                            samples do not count.
                           format: int32
                           minimum: 1
                           type: integer
@@ -341,7 +344,7 @@ spec:
                 type: integer
               belowStableHitRate:
                 description: |-
-                  BelowStableHitRate is set while the canary's hit rate has settled below
+                  BelowStableHitRate is set while the canary's hit rate is below
                   waitFor.minHitRatePercent.
                 type: boolean
               canary:

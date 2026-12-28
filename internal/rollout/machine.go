@@ -277,8 +277,9 @@ func (t *tick) start(stable Deployment, canary Revision) {
 		StepsHash:     t.spec.stepsHash(),
 		StepStartedAt: t.now,
 
-		StableInstances: stable.readyInstances(),
-		StableSince:     t.now,
+		StableInstances: stable.instances(),
+		ColdPods:        stable.subject().Pods,
+		DisruptedAt:     t.now,
 	}
 	t.decide("RolloutStarted", fmt.Sprintf("rolling out version %s over %s", canary.Version, t.state.Stable.Version))
 }
@@ -322,6 +323,7 @@ func (t *tick) rollBack(cause RollbackCause, message string) {
 	t.state.DisruptedAt = time.Time{}
 	t.state.ColdPods = nil
 	t.state.RouterRestartedAt = time.Time{}
+	t.state.Inconclusive = 0
 	t.state.BelowStableHitRate = false
 	t.state.RollbackCause = cause
 	t.state.Reason = message

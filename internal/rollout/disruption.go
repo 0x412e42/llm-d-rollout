@@ -11,11 +11,6 @@ import (
 
 func (t *tick) detectColdPods(ctx context.Context) error {
 	stable := t.snapshot.Deployments[t.state.Stable.Deployment]
-	// A rollout started by an older controller has no known instances.
-	if len(t.state.StableInstances) == 0 {
-		t.state.StableInstances = stable.readyInstances()
-		return nil
-	}
 	var cold, restarted []string
 	for _, pod := range stable.Pods {
 		known := slices.Contains(t.state.StableInstances, pod.Instance)
@@ -40,10 +35,7 @@ func (t *tick) recordDisruption(ctx context.Context, stable Deployment, restarte
 		}
 		t.state.DisruptedAt = t.now
 	}
-	t.state.StableInstances = nil
-	for _, pod := range stable.Pods {
-		t.state.StableInstances = append(t.state.StableInstances, pod.Instance)
-	}
+	t.state.StableInstances = stable.instances()
 	t.state.StableSince = t.now
 	t.warn("StableDisrupted", "stable pods started with a cold cache: "+strings.Join(restarted, ", "))
 	return nil
@@ -157,5 +149,5 @@ func (t *tick) endDisruption() {
 	t.state.ColdPods = nil
 	t.state.StableSince = t.now
 	t.resetSamples()
-	t.decide("StableWarm", "the stable cache is warm again, the rollout continues")
+	t.decide("StableWarm", "the stable cache is warm, the rollout continues")
 }
