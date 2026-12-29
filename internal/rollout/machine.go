@@ -278,7 +278,7 @@ func (t *tick) start(stable Deployment, canary Revision) {
 		DisruptedAt:     t.now,
 	}
 	if len(t.snapshot.Router) == 0 {
-		t.warn("RouterNotFound", "no router pod mounts the EPP ConfigMap; router restarts go unnoticed until one does")
+		t.warn("RouterNotFound", "no Deployment with router pods mounts the EPP ConfigMap; router restarts go unnoticed until one does")
 	}
 	t.decide("RolloutStarted", fmt.Sprintf("rolling out version %s over %s", canary.Version, t.state.Stable.Version))
 }
