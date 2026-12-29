@@ -213,9 +213,10 @@ at `setWeight: 20`, the event `ShareDeviates` reports it once per `setWeight`.
   starts: the hold ends in a rollback.
 - If stable had fewer than `minRequests` in the three windows before a disruption, there
   is no hit rate to compare with. A plateau is then enough.
-- EPP pods are found by the ConfigMap `spec.epp.configMap` they mount. Restarts of an
-  EPP that gets its config another way go unnoticed. If there is no such pod when a
-  rollout starts, the event `RouterNotFound` warns about it.
+- EPP pods are found through the Deployment that mounts the ConfigMap
+  `spec.epp.configMap`. Restarts of an EPP that runs without a Deployment, or gets its
+  config another way, go unnoticed. If no such pod is found when a rollout starts, the
+  event `RouterNotFound` warns about it.
 - The main container is the one named by `kubectl.kubernetes.io/default-container`,
   or else the first.
 

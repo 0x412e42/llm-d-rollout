@@ -40,21 +40,28 @@ func (d Deployments) Snapshot(ctx context.Context) (rollout.Snapshot, error) {
 	if err := d.Client.List(ctx, &deployments, client.InNamespace(d.Namespace)); err != nil {
 		return rollout.Snapshot{}, fmt.Errorf("list Deployments: %w", err)
 	}
-	var pods corev1.PodList
-	if err := d.Client.List(ctx, &pods, client.InNamespace(d.Namespace)); err != nil {
-		return rollout.Snapshot{}, fmt.Errorf("list pods: %w", err)
+	pods, err := d.pods(ctx, d.Scope)
+	if err != nil {
+		return rollout.Snapshot{}, err
 	}
 
 	snapshot := rollout.Snapshot{Deployments: map[string]rollout.Deployment{}}
 	selectors := map[string]labels.Selector{}
 	for i := range deployments.Items {
 		deployment := &deployments.Items[i]
+		if container := containerMounting(deployment.Spec.Template.Spec, d.RouterConfigMap); container != "" {
+			router, err := d.routerPods(ctx, deployment, container)
+			if err != nil {
+				return rollout.Snapshot{}, err
+			}
+			snapshot.Router = append(snapshot.Router, router...)
+		}
 		if !d.Scope.Matches(labels.Set(deployment.Spec.Template.Labels)) {
 			continue
 		}
-		selector, err := metav1.LabelSelectorAsSelector(deployment.Spec.Selector)
+		selector, err := selectorOf(deployment)
 		if err != nil {
-			return rollout.Snapshot{}, fmt.Errorf("selector of Deployment %s: %w", deployment.Name, err)
+			return rollout.Snapshot{}, err
 		}
 		selectors[deployment.Name] = selector
 		snapshot.Deployments[deployment.Name] = rollout.Deployment{
@@ -64,16 +71,42 @@ func (d Deployments) Snapshot(ctx context.Context) (rollout.Snapshot, error) {
 			Problem:  d.problem(deployment),
 		}
 	}
-	for i := range pods.Items {
-		pod := &pods.Items[i]
-		if d.Scope.Matches(labels.Set(pod.Labels)) {
-			d.assign(&snapshot, selectors, pod)
-		}
-		if container := containerMounting(pod, d.RouterConfigMap); container != "" {
-			snapshot.Router = append(snapshot.Router, rollout.Pod{Instance: instance(pod, container), Ready: isReady(pod)})
-		}
+	for i := range pods {
+		d.assign(&snapshot, selectors, &pods[i])
 	}
 	return snapshot, nil
+}
+
+func (d Deployments) routerPods(ctx context.Context, deployment *appsv1.Deployment, container string) ([]rollout.Pod, error) {
+	selector, err := selectorOf(deployment)
+	if err != nil {
+		return nil, err
+	}
+	pods, err := d.pods(ctx, selector)
+	if err != nil {
+		return nil, err
+	}
+	router := make([]rollout.Pod, 0, len(pods))
+	for i := range pods {
+		router = append(router, rollout.Pod{Instance: instance(&pods[i], container), Ready: isReady(&pods[i])})
+	}
+	return router, nil
+}
+
+func (d Deployments) pods(ctx context.Context, selector labels.Selector) ([]corev1.Pod, error) {
+	var pods corev1.PodList
+	if err := d.Client.List(ctx, &pods, client.InNamespace(d.Namespace), client.MatchingLabelsSelector{Selector: selector}); err != nil {
+		return nil, fmt.Errorf("list pods with labels %s: %w", selector, err)
+	}
+	return pods.Items, nil
+}
+
+func selectorOf(deployment *appsv1.Deployment) (labels.Selector, error) {
+	selector, err := metav1.LabelSelectorAsSelector(deployment.Spec.Selector)
+	if err != nil {
+		return nil, fmt.Errorf("selector of Deployment %s: %w", deployment.Name, err)
+	}
+	return selector, nil
 }
 
 func (d Deployments) assign(snapshot *rollout.Snapshot, selectors map[string]labels.Selector, pod *corev1.Pod) {
@@ -198,10 +231,10 @@ func mainContainer(pod *corev1.Pod) string {
 	return pod.Spec.Containers[0].Name
 }
 
-func containerMounting(pod *corev1.Pod, configMap string) string {
-	for _, container := range pod.Spec.Containers {
+func containerMounting(spec corev1.PodSpec, configMap string) string {
+	for _, container := range spec.Containers {
 		for _, mount := range container.VolumeMounts {
-			if slices.ContainsFunc(pod.Spec.Volumes, func(v corev1.Volume) bool {
+			if slices.ContainsFunc(spec.Volumes, func(v corev1.Volume) bool {
 				return v.Name == mount.Name && holds(v, configMap)
 			}) {
 				return container.Name

@@ -104,15 +104,24 @@ func TestSnapshotFindsTheRouterByItsConfig(t *testing.T) {
 	}
 	for name, volume := range volumes {
 		t.Run(name, func(t *testing.T) {
+			routerLabels := map[string]string{"app": "router"}
+			routerDeployment := deployment("router", "", func(d *appsv1.Deployment) {
+				d.Spec.Selector.MatchLabels = routerLabels
+				d.Spec.Template.Labels = routerLabels
+				d.Spec.Template.Spec = corev1.PodSpec{
+					Volumes: []corev1.Volume{{Name: "other"}, {Name: "config", VolumeSource: volume}},
+					Containers: []corev1.Container{
+						{Name: "envoy", VolumeMounts: []corev1.VolumeMount{{Name: "other"}}},
+						{Name: "epp", VolumeMounts: []corev1.VolumeMount{{Name: "config"}}},
+					},
+				}
+			})
 			router := pod("router", "", "")
-			router.Labels = nil
-			router.Spec.Volumes = []corev1.Volume{{Name: "other"}, {Name: "config", VolumeSource: volume}}
-			router.Spec.Containers = []corev1.Container{
-				{Name: "envoy", VolumeMounts: []corev1.VolumeMount{{Name: "other"}}},
-				{Name: "epp", VolumeMounts: []corev1.VolumeMount{{Name: "config"}}},
-			}
+			router.Labels = routerLabels
+			unrelated := pod("unrelated", "", "")
+			unrelated.Labels = map[string]string{"app": "database"}
 			router.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "envoy", RestartCount: 5}, {Name: "epp", RestartCount: 1}}
-			d := adapter(router, pod("a", "1", "stable"))
+			d := adapter(routerDeployment, router, unrelated, pod("a", "1", "stable"))
 			d.RouterConfigMap = "epp-config"
 			snapshot, err := d.Snapshot(context.Background())
 			if err != nil {
@@ -124,6 +133,9 @@ func TestSnapshotFindsTheRouterByItsConfig(t *testing.T) {
 			}
 			if len(snapshot.Orphans) != 1 {
 				t.Errorf("orphans = %+v, want only pod a", snapshot.Orphans)
+			}
+			if len(snapshot.Deployments) != 0 {
+				t.Errorf("deployments = %+v, want none in the scope", snapshot.Deployments)
 			}
 		})
 	}
