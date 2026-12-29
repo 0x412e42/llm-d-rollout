@@ -89,7 +89,7 @@ func (t *tick) setWeight(ctx context.Context, step SetWeight) error {
 func (t *tick) warmUp(ctx context.Context, step WarmUp) error {
 	deadline := t.state.StepStartedAt.Add(step.Timeout)
 	if !t.now.Before(deadline) {
-		t.endWarmUpAtTimeout(step)
+		t.endWarmUpAtTimeout(step.Timeout, t.warmUpTarget(step))
 		return nil
 	}
 	// Earlier windows would include the plateau of the previous share.
@@ -130,8 +130,8 @@ func (t *tick) holdBelowStable(hitRate, required float64) {
 		100*hitRate, 100*required))
 }
 
-func (t *tick) endWarmUpAtTimeout(step WarmUp) {
-	t.rollBack(CauseWarmUpTimeout, fmt.Sprintf("waited %s for %s", step.Timeout, t.warmUpTarget(step)))
+func (t *tick) endWarmUpAtTimeout(timeout time.Duration, target string) {
+	t.rollBack(CauseWarmUpTimeout, fmt.Sprintf("waited %s for %s", timeout, target))
 }
 
 func (t *tick) warmUpTarget(step WarmUp) string {
@@ -159,10 +159,8 @@ func (t *tick) cacheSamples(ctx context.Context, subject Subject) ([]CacheSample
 
 func (t *tick) analyze(ctx context.Context, step Analyze) error {
 	comparableSince := t.state.AckedAt
-	var warmUp WarmUp
 	if step.Check == CheckLatency {
 		comparableSince = t.state.WarmedAt
-		warmUp = t.spec.warmUpBefore(t.state.Step)
 	}
 	if t.state.StableSince.After(comparableSince) {
 		comparableSince = t.state.StableSince
@@ -171,7 +169,7 @@ func (t *tick) analyze(ctx context.Context, step Analyze) error {
 	if t.now.Before(next) {
 		target := fmt.Sprintf("analysis sample %d of %d", t.state.Samples+1, step.Count)
 		if !t.state.BelowStableSince.IsZero() {
-			target = t.warmUpTarget(warmUp)
+			target = t.hitRateGapTarget()
 		}
 		t.waitUntil(next, target)
 		return nil
@@ -186,27 +184,19 @@ func (t *tick) analyze(ctx context.Context, step Analyze) error {
 	t.recordShare(comparison)
 	t.waitUntil(t.now.Add(step.Interval), "the next analysis sample")
 
-	required := comparison.Stable.HitRate * float64(warmUp.MinHitRatePercent) / 100
-	belowStable := comparison.Canary.HitRate < required
-	check := step.Check
-	if belowStable {
-		// Cache misses alone can explain a slow first token.
-		check = CheckHealth
-	}
-	result, detail := evaluate(check, t.spec.Limits, t.state.AppliedPercent, comparison)
-	if belowStable && result == verdictPass {
-		t.state.Inconclusive++
-		t.holdBelowStable(comparison.Canary.HitRate, required)
-		if t.now.Sub(t.state.BelowStableSince) >= warmUp.Timeout {
-			t.endWarmUpAtTimeout(warmUp)
-			return nil
-		}
-		t.waitUntil(t.now.Add(step.Interval), t.warmUpTarget(warmUp))
+	result, detail := evaluate(step.Check, t.spec.Limits, t.state.AppliedPercent, comparison)
+	if result == verdictLowHitRate {
+		t.holdLowHitRate(step, comparison)
 		return nil
 	}
+	hadLowTraffic := t.state.Inconclusive > 0 && t.state.BelowStableSince.IsZero()
 	t.state.BelowStableSince = time.Time{}
 	if result == verdictInconclusive {
 		t.recordInconclusive(step, detail)
+		return nil
+	}
+	if hadLowTraffic {
+		t.endLowTraffic()
 		return nil
 	}
 	t.state.Inconclusive = 0
@@ -226,6 +216,21 @@ func (t *tick) analyze(ctx context.Context, step Analyze) error {
 	return nil
 }
 
+func (t *tick) holdLowHitRate(step Analyze, comparison Comparison) {
+	t.state.Inconclusive++
+	t.holdBelowStable(comparison.Canary.HitRate, t.spec.Limits.comparableHitRate(comparison.Stable))
+	timeout := t.spec.warmUpBefore(t.state.Step).Timeout
+	if t.now.Sub(t.state.BelowStableSince) >= timeout {
+		t.endWarmUpAtTimeout(timeout, t.hitRateGapTarget())
+		return
+	}
+	t.waitUntil(t.now.Add(step.Interval), t.hitRateGapTarget())
+}
+
+func (t *tick) hitRateGapTarget() string {
+	return fmt.Sprintf("the canary hit rate to come within %d points of stable", t.spec.Limits.HitRateGapPoints)
+}
+
 func (t *tick) recordShare(comparison Comparison) {
 	percent, last := t.state.AppliedPercent, t.state.ObservedShare
 	if !canJudgeShare(t.spec.Limits, percent, comparison) {
@@ -236,6 +241,14 @@ func (t *tick) recordShare(comparison Comparison) {
 	if !reported && shareDeviates(percent, comparison.ObservedShare) {
 		t.warn("ShareDeviates", fmt.Sprintf("the canary got %.1f%% of the requests at a share of %d%%", 100*comparison.ObservedShare, percent))
 	}
+}
+
+// endLowTraffic discards the sample: right after traffic returns, requests that
+// are still running make up enough of the window to look like errors.
+func (t *tick) endLowTraffic() {
+	t.state.Inconclusive = 0
+	t.state.StableSince = t.now
+	t.waitUntil(t.now.Add(t.spec.Window), "a full window of traffic")
 }
 
 func (t *tick) recordInconclusive(step Analyze, detail string) {

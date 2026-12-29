@@ -105,7 +105,8 @@ type State struct {
 	// StableInstances are the stable pods known so far; any other one starts
 	// with a cold cache.
 	StableInstances []Instance
-	// StableSince is when the stable pods last changed or became warm.
+	// StableSince is when the stable pods last changed, or when a hold for a cold
+	// cache or low traffic last ended. Earlier windows are not compared.
 	StableSince time.Time
 	// DisruptedAt is when the current hold for cold stable pods began. Every
 	// rollout starts with one.

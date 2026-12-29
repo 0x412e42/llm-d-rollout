@@ -167,15 +167,15 @@ type WaitFor struct {
 	// +kubebuilder:validation:Maximum=100
 	MinHitRatePercent *int32 `json:"minHitRatePercent,omitempty"`
 	// Timeout rolls back when the check has not become true. It also bounds how
-	// long the hit rate may stay below minHitRatePercent in a later analyze.
+	// long a later analyze may hold because of a low hit rate.
 	Timeout metav1.Duration `json:"timeout"`
 }
 
 type Analyze struct {
 	// Check Health compares ITL, errors, and overflow, and fails if the canary
 	// gets no requests. Check Latency adds TTFT and needs a waitFor after the last
-	// setWeight. While the canary's hit rate is below minHitRatePercent of that
-	// waitFor, it ignores TTFT and cannot pass.
+	// setWeight. A slow TTFT does not count while the canary's hit rate is more
+	// than analysis.maxHitRateGapPoints below stable.
 	// +kubebuilder:validation:Enum=Health;Latency
 	// +kubebuilder:default=Health
 	Check string `json:"check,omitempty"`
@@ -216,6 +216,13 @@ type Analysis struct {
 	// +kubebuilder:default=5
 	// +kubebuilder:validation:Minimum=0
 	MaxOverflowPercent *int32 `json:"maxOverflowPercent,omitempty"`
+	// MaxHitRateGapPoints is how far, in percentage points, the canary's cache
+	// hit rate may be below stable for a slow TTFT to fail a sample. Beyond that,
+	// cache misses can explain it, and the sample is inconclusive.
+	// +kubebuilder:default=3
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=100
+	MaxHitRateGapPoints *int32 `json:"maxHitRateGapPoints,omitempty"`
 	// WarmUpTolerancePercent is how far, in percentage points, the hit rate
 	// may move over three windows and still count as a plateau.
 	// +kubebuilder:default=5
@@ -280,15 +287,15 @@ type InferenceCanaryStatus struct {
 	// StableInstances are the stable pods known so far. Any other one is cold
 	// and holds the rollout.
 	StableInstances []PodInstance `json:"stableInstances,omitempty"`
-	// StableSince is when the stable pods last changed or became warm.
+	// StableSince is when the stable pods last changed, or when a hold for a cold
+	// cache or low traffic last ended. Earlier windows are not compared.
 	StableSince *metav1.Time `json:"stableSince,omitempty"`
 	// DisruptedAt is when the rollout began to wait for ColdPods.
 	DisruptedAt *metav1.Time `json:"disruptedAt,omitempty"`
 	ColdPods    []string     `json:"coldPods,omitempty"`
 	// StableHitRatePercent is the cache hit rate before DisruptedAt.
 	StableHitRatePercent int32 `json:"stableHitRatePercent,omitempty"`
-	// BelowStableSince is when the canary's hit rate was first seen below
-	// minHitRatePercent of stable. It is unset once the rate is high enough.
+	// BelowStableSince is when the current hold for a low canary hit rate began.
 	BelowStableSince *metav1.Time `json:"belowStableSince,omitempty"`
 
 	// RouterInstances are the router pods that have been Ready. Any other one

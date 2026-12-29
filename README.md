@@ -91,13 +91,15 @@ lower plateau holds the share with the `Paused` condition reason
 Set 0 to accept any plateau. Without enough stable traffic to compare with, as at
 `setWeight: 100`, a plateau is enough.
 
-`analyze: Latency` needs that hit rate too. While the canary is below the
-`minHitRatePercent` of the preceding `waitFor`, cache misses alone can explain a high
-TTFT. So TTFT is not compared, and a sample is inconclusive instead of passed. The
-share is held with the same reason. If the hit rate stays too low for the `timeout` of
-that `waitFor`, the rollout rolls back with `WarmUpTimeout`, which does not reject the
-version. A sample whose ITL, errors, or overflow is out of bounds still fails.
-`analyze: Health` ignores the hit rate, because it usually runs before `waitFor`.
+`minHitRatePercent` is only the gate of `waitFor`. TTFT depends on the miss rate, `1 -
+hit rate`: if stable hits 90% and the canary 95% of that, 85.5%, the canary still
+prefills about 1.5 times as many tokens. So in `analyze: Latency` a slow TTFT fails a
+sample only if the canary's hit rate is at most `analysis.maxHitRateGapPoints`, 3
+percentage points by default, below stable. Otherwise the sample is inconclusive, and
+the share is held with the same reason. If that lasts for the `timeout` of the preceding
+`waitFor`, the rollout rolls back with `WarmUpTimeout`, which does not reject the
+version. ITL, errors, and overflow fail a sample at any hit rate, and a sample within
+all limits passes at any hit rate.
 
 How long the canary takes to warm up also depends on `revisionGating.affinity` of the
 screener, which the controller does not read. The finer the key, the more prefixes the canary has to
@@ -124,8 +126,9 @@ a version was rolled back. Every cause rejects the version, except four:
   because a version had fewer than `minRequests` per window.
 - `StableWarmUpFailed`: stable pods stayed cold, which says nothing about the
   canary. Usually a pod had fewer than `minRequests` per window.
-- `WarmUpTimeout`: the canary's hit rate did not plateau, or stayed too far below
-  stable, for `waitFor.timeout`, during `waitFor` or a later `analyze: Latency`.
+- `WarmUpTimeout`: for `waitFor.timeout`, the canary's hit rate did not plateau or
+  stayed below `minHitRatePercent`, or in a later `analyze: Latency` its TTFT was slow
+  while its hit rate stayed beyond `maxHitRateGapPoints`.
   Usually it cannot hold the working set at its share and replica count. Raise
   `canaryReplicas` or lower `setWeight` before a retry.
 
@@ -165,10 +168,12 @@ controller is gone, and are removed the same way.
 | Errors | EPP selections minus vLLM completions | from the start |
 | Overflow | `revision_overflow_total` from the canary | from the start |
 | Canary without requests | `revision_selection_total` | from the start |
-| TTFT p95 | `vllm:time_to_first_token_seconds` | after `waitFor: Warm`, while the hit rate is high enough |
+| TTFT p95 | `vllm:time_to_first_token_seconds` | after `waitFor: Warm`, if the hit rate is close to stable |
 
 A sample with fewer than `minRequests` per version does not count. The rollout
-holds its share until there is enough traffic, without a time limit.
+holds its share until there is enough traffic, without a time limit. The first sample
+after that does not count either: requests that are still running would look like errors.
+The next one follows a full window later.
 
 A sample fails if the canary got no requests at all, although its share of the traffic
 would be at least `minRequests`. Otherwise the observed share is only a diagnostic, in

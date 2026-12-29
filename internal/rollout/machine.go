@@ -118,8 +118,6 @@ func (t *tick) protect(ctx context.Context) error {
 	for name := range t.snapshot.Deployments {
 		protection := t.protectionOf(name)
 		protected[name] = protection
-		// Someone may have removed the mark on purpose. It returns with the
-		// next rollout, which starts from an empty state.
 		if last, marked := t.state.Protected[name]; marked && last == protection {
 			continue
 		}
@@ -398,8 +396,6 @@ func (t *tick) resume() {
 	t.decide("Resumed", "the rollout continues")
 }
 
-// withoutPause moves the start of a hold, so that the pause does not count
-// towards its timeout.
 func (t *tick) withoutPause(heldSince time.Time) time.Time {
 	switch {
 	case heldSince.IsZero():

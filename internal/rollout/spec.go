@@ -19,8 +19,7 @@ const (
 	// errors, overflow, and whether the canary gets requests at all.
 	CheckHealth Check = "Health"
 	// CheckLatency adds TTFT to CheckHealth and is valid only on a warm canary.
-	// While the canary's hit rate is too far below stable, it ignores TTFT and
-	// cannot pass.
+	// A slow TTFT fails it only if the canary's hit rate is close to stable.
 	CheckLatency Check = "Latency"
 )
 
@@ -69,6 +68,7 @@ type Limits struct {
 	TTFTIncreasePercent      int
 	ErrorRateIncreasePercent int
 	OverflowPercent          int
+	HitRateGapPoints         int
 	WarmUpTolerancePercent   int
 	MinHitRatePercent        int
 	MinRequests              int
