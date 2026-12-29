@@ -25,6 +25,7 @@ func toSpec(in v1alpha1.InferenceCanarySpec) rollout.Spec {
 			TTFTIncreasePercent:      int(ptr.Deref(in.Analysis.MaxTTFTIncreasePercent, 0)),
 			ErrorRateIncreasePercent: int(ptr.Deref(in.Analysis.MaxErrorRateIncreasePercent, 0)),
 			OverflowPercent:          int(ptr.Deref(in.Analysis.MaxOverflowPercent, 0)),
+			HitRateGapPoints:         int(ptr.Deref(in.Analysis.MaxHitRateGapPoints, 0)),
 			WarmUpTolerancePercent:   int(ptr.Deref(in.Analysis.WarmUpTolerancePercent, 0)),
 			MinHitRatePercent:        int(ptr.Deref(in.StableDisruption.MinHitRatePercent, 0)),
 			MinRequests:              int(in.Analysis.MinRequests),

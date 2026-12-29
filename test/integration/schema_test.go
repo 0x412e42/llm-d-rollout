@@ -37,7 +37,7 @@ func TestSchemaKeepsExplicitZeros(t *testing.T) {
 	canary := newCanary()
 	analysis := v1alpha1.Analysis{
 		MaxITLIncreasePercent: new(int32(0)), MaxTTFTIncreasePercent: new(int32(0)), MaxErrorRateIncreasePercent: new(int32(0)),
-		MaxOverflowPercent: new(int32(0)), WarmUpTolerancePercent: new(int32(0)),
+		MaxOverflowPercent: new(int32(0)), MaxHitRateGapPoints: new(int32(0)), WarmUpTolerancePercent: new(int32(0)),
 	}
 	canary.Spec.Analysis = analysis
 	canary.Spec.Steps[1].WaitFor.MinHitRatePercent = new(int32(0))

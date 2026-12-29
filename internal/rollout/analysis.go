@@ -12,6 +12,9 @@ const (
 	verdictPass verdict = iota
 	verdictFail
 	verdictInconclusive
+	// verdictLowHitRate means that only TTFT is out of bounds, and cache misses
+	// can explain it.
+	verdictLowHitRate
 )
 
 func evaluate(check Check, limits Limits, percent int, comparison Comparison) (verdict, string) {
@@ -34,11 +37,16 @@ func evaluate(check Check, limits Limits, percent int, comparison Comparison) (v
 	if regressed(stable.ITL, canary.ITL, limits.ITLIncreasePercent) {
 		failures = append(failures, fmt.Sprintf("ITL p95 %.4fs vs %.4fs on stable", *canary.ITL, *stable.ITL))
 	}
-	if check == CheckLatency && regressed(stable.TTFT, canary.TTFT, limits.TTFTIncreasePercent) {
+	slowFirstToken := check == CheckLatency && regressed(stable.TTFT, canary.TTFT, limits.TTFTIncreasePercent)
+	lowHitRate := canary.HitRate < limits.comparableHitRate(stable)
+	if slowFirstToken && !lowHitRate {
 		failures = append(failures, fmt.Sprintf("TTFT p95 %.4fs vs %.4fs on stable", *canary.TTFT, *stable.TTFT))
 	}
 	if len(failures) > 0 {
 		return verdictFail, strings.Join(failures, "; ")
+	}
+	if slowFirstToken {
+		return verdictLowHitRate, ""
 	}
 
 	if stable.ITL == nil || canary.ITL == nil {
@@ -70,6 +78,10 @@ func canJudgeShare(limits Limits, percent int, comparison Comparison) bool {
 func shareDeviates(percent int, observed float64) bool {
 	share := float64(percent) / 100
 	return observed > 0 && math.Abs(observed-share) > min(share, 1-share)/2
+}
+
+func (l Limits) comparableHitRate(stable Stats) float64 {
+	return stable.HitRate - float64(l.HitRateGapPoints)/100
 }
 
 func regressed(stable, canary *float64, limitPercent int) bool {
