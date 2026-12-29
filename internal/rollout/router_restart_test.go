@@ -137,3 +137,23 @@ func TestPauseStopsTheRouterTimeout(t *testing.T) {
 	r.spec.Paused = false
 	r.until(promoted)
 }
+
+func TestMissingRouterIsReportedOncePerRollout(t *testing.T) {
+	tests := map[string]struct {
+		router []Pod
+		want   int
+	}{
+		"no_pod":      {nil, 1},
+		"unready_pod": {[]Pod{{Instance: Instance{Name: "epp", UID: "epp"}}}, 0},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			r := &run{pool: newPool(t), spec: testSpec()}
+			r.pool.router = test.router
+			r.until(promoted)
+			if n := countOf(r.events, "RouterNotFound"); n != test.want {
+				t.Errorf("RouterNotFound reported %d times, want %d", n, test.want)
+			}
+		})
+	}
+}

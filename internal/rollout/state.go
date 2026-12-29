@@ -111,7 +111,6 @@ type State struct {
 	// DisruptedAt is when the current hold for cold stable pods began. Every
 	// rollout starts with one.
 	DisruptedAt time.Time
-	ColdPods    []string
 	// StableHitRatePercent is the cache hit rate before DisruptedAt, or 0 if
 	// there was too little traffic to tell.
 	StableHitRatePercent int

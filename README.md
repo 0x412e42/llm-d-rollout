@@ -61,17 +61,21 @@ repeats idempotent work and continues.
 
 Give the last step as many `canaryReplicas` as `stableReplicas`, followed by `waitFor`: pods added in `ScalingUp` are not warmed up.
 
-A cold stable cache makes the canary look better than it is. So the canary gets no
-pods or traffic until the hit rate of every stable pod has reached a plateau. If stable
-has been warm for three windows, this takes no time. After that, and before
+A cold stable cache makes the canary look better than it is. So the canary gets no pods
+or traffic until the hit rate of all stable pods together has reached a plateau. If
+stable has been warm for three windows, this takes no time. After that, and before
 `Switching`, the rollout holds whenever a stable pod starts or its main container
-restarts. It continues by itself, and repeats the samples of the current step, once the
-hit rate of each of those pods:
+restarts. It continues by itself, and repeats the samples of the current step, once all
+stable pods are Ready and their common hit rate:
 
 - has reached a plateau, and
-- is at least `stableDisruption.minHitRatePercent`, 80 by default, of the hit rate
-  of the stable pods that kept running. If none did, it is compared with stable
-  before the disruption.
+- is at least `stableDisruption.minHitRatePercent`, 80 by default, of its level before
+  the disruption.
+
+Pods are not checked one by one. EPP prefers pods that have a prefix cached, so a
+replacement can stay almost without traffic, and then it does not affect the comparison.
+While it is cold, the remaining stable pods carry its tenants. Stable may then look
+slower, and the comparison leans towards the canary.
 
 Both holds have the `Paused` condition reason `StableDisrupted`. If one takes longer
 than `stableDisruption.timeout`, 1h by default, the rollout rolls back. `spec.paused`
@@ -124,8 +128,8 @@ a version was rolled back. Every cause rejects the version, except four:
   every replica.
 - `RouterWarmUpFailed`: the hit rates did not settle after EPP restarted, often
   because a version had fewer than `minRequests` per window.
-- `StableWarmUpFailed`: stable pods stayed cold, which says nothing about the
-  canary. Usually a pod had fewer than `minRequests` per window.
+- `StableWarmUpFailed`: stable stayed cold, which says nothing about the canary.
+  Usually it had fewer than `minRequests` per window, or a pod did not become Ready.
 - `WarmUpTimeout`: for `waitFor.timeout`, the canary's hit rate did not plateau or
   stayed below `minHitRatePercent`, or in a later `analyze: Latency` its TTFT was slow
   while its hit rate stayed beyond `maxHitRateGapPoints`.
@@ -203,15 +207,15 @@ at `setWeight: 20`, the event `ShareDeviates` reports it once per `setWeight`.
   the previous Deployment.
 - Deleting the InferenceCanary leaves the split, labels, and replicas as they are.
 - An HPA on the canary or on the previous Deployment conflicts with scaling. An
-  HPA on stable holds the rollout each time it adds a pod, until that pod is warm.
-- A stable pod counts as warm only after `minRequests` in each of three windows. With
-  less traffic per pod no rollout starts, and one in progress does not survive a
-  restart of the pod: the hold ends in a rollback.
-- If all stable pods restarted, and stable had fewer than `minRequests` in the
-  three windows before, there is no hit rate to compare with. A plateau is then
-  enough.
+  HPA on stable holds the rollout each time it adds a pod, until stable is warm again.
+- Stable counts as warm only after `minRequests` in each of three windows. With less
+  traffic no rollout starts, and one in progress does not survive a stable pod that
+  starts: the hold ends in a rollback.
+- If stable had fewer than `minRequests` in the three windows before a disruption, there
+  is no hit rate to compare with. A plateau is then enough.
 - EPP pods are found by the ConfigMap `spec.epp.configMap` they mount. Restarts of an
-  EPP that gets its config another way go unnoticed.
+  EPP that gets its config another way go unnoticed. If there is no such pod when a
+  rollout starts, the event `RouterNotFound` warns about it.
 - The main container is the one named by `kubectl.kubernetes.io/default-container`,
   or else the first.
 

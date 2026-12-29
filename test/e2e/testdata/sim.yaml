@@ -28,5 +28,5 @@ spec:
           env:
             - {name: POD_IP, valueFrom: {fieldRef: {fieldPath: status.podIP}}}
           ports: [{containerPort: 8000}]
-          readinessProbe: {httpGet: {path: /health, port: 8000}, periodSeconds: 2}
+          readinessProbe: {httpGet: {path: /health, port: 8000}, initialDelaySeconds: READY_DELAY, periodSeconds: 2}
           resources: {requests: {cpu: 50m, memory: 64Mi}}

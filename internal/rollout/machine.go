@@ -275,8 +275,10 @@ func (t *tick) start(stable Deployment, canary Revision) {
 		StepStartedAt: t.now,
 
 		StableInstances: stable.instances(),
-		ColdPods:        stable.subject().Pods,
 		DisruptedAt:     t.now,
+	}
+	if len(t.snapshot.Router) == 0 {
+		t.warn("RouterNotFound", "no router pod mounts the EPP ConfigMap; router restarts go unnoticed until one does")
 	}
 	t.decide("RolloutStarted", fmt.Sprintf("rolling out version %s over %s", canary.Version, t.state.Stable.Version))
 }
@@ -318,7 +320,6 @@ func (t *tick) rollBack(cause RollbackCause, message string) {
 	t.state.AppliedPercent = 0
 	t.state.PausedAt = time.Time{}
 	t.state.DisruptedAt = time.Time{}
-	t.state.ColdPods = nil
 	t.state.RouterRestartedAt = time.Time{}
 	t.state.Inconclusive = 0
 	t.state.BelowStableSince = time.Time{}
@@ -359,7 +360,7 @@ func (t *tick) finishRollback(ctx context.Context) error {
 
 func (t *tick) hold(ctx context.Context) (bool, error) {
 	if t.state.Phase.abortable() {
-		if err := t.detectColdPods(ctx); err != nil {
+		if err := t.detectDisruption(ctx); err != nil {
 			return true, err
 		}
 		t.detectRouterRestart()

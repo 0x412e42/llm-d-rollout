@@ -61,6 +61,7 @@ func TestPromotionSurvivesAKilledController(t *testing.T) {
 	waitForPromotion(p)
 	p.AssertReplicas(map[string]int32{"v1": 0, "v2": 2})
 	p.WaitForEvent("Promoted")
+	p.WaitForEvent("RouterNotFound")
 }
 
 func TestSlowCanaryIsRolledBack(t *testing.T) {

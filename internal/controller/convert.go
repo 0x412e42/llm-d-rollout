@@ -1,7 +1,6 @@
 package controller
 
 import (
-	"slices"
 	"strconv"
 	"time"
 
@@ -103,7 +102,6 @@ func toState(in v1alpha1.InferenceCanaryStatus) rollout.State {
 		StableInstances:      toInstances(in.StableInstances),
 		StableSince:          toTime(in.StableSince),
 		DisruptedAt:          toTime(in.DisruptedAt),
-		ColdPods:             slices.Clone(in.ColdPods),
 		StableHitRatePercent: int(in.StableHitRatePercent),
 		BelowStableSince:     toTime(in.BelowStableSince),
 		RouterInstances:      toInstances(in.RouterInstances),
@@ -148,7 +146,6 @@ func applyState(state rollout.State, out *v1alpha1.InferenceCanaryStatus) {
 	out.StableInstances = fromInstances(state.StableInstances)
 	out.StableSince = fromTime(state.StableSince)
 	out.DisruptedAt = fromTime(state.DisruptedAt)
-	out.ColdPods = slices.Clone(state.ColdPods)
 	out.StableHitRatePercent = int32(state.StableHitRatePercent)
 	out.BelowStableSince = fromTime(state.BelowStableSince)
 	out.RouterInstances = fromInstances(state.RouterInstances)

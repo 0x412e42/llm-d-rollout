@@ -75,15 +75,14 @@ type InferenceCanarySpec struct {
 // and all of them before its first step. The rollout holds until their cache is
 // warm.
 type StableDisruption struct {
-	// Timeout rolls back when the pods have not warmed up. It also bounds the
+	// Timeout rolls back when the cache has not warmed up. It also bounds the
 	// wait for the hit rates to settle after a router restart.
 	// +kubebuilder:default="1h"
 	// +optional
 	Timeout metav1.Duration `json:"timeout,omitzero"`
-	// MinHitRatePercent is the cache hit rate each of the pods must reach,
-	// relative to the stable pods that kept running, or to stable before the
-	// disruption if none did. 0 only waits for a plateau, and so does the hold
-	// before the first step.
+	// MinHitRatePercent is the cache hit rate all stable pods together must
+	// reach, relative to their hit rate before the disruption. 0 only waits for a
+	// plateau, and so does the hold before the first step.
 	// +kubebuilder:default=80
 	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:validation:Maximum=100
@@ -290,9 +289,8 @@ type InferenceCanaryStatus struct {
 	// StableSince is when the stable pods last changed, or when a hold for a cold
 	// cache or low traffic last ended. Earlier windows are not compared.
 	StableSince *metav1.Time `json:"stableSince,omitempty"`
-	// DisruptedAt is when the rollout began to wait for ColdPods.
+	// DisruptedAt is when the rollout began to wait for a warm stable cache.
 	DisruptedAt *metav1.Time `json:"disruptedAt,omitempty"`
-	ColdPods    []string     `json:"coldPods,omitempty"`
 	// StableHitRatePercent is the cache hit rate before DisruptedAt.
 	StableHitRatePercent int32 `json:"stableHitRatePercent,omitempty"`
 	// BelowStableSince is when the current hold for a low canary hit rate began.
