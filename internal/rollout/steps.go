@@ -103,10 +103,11 @@ func (t *tick) warmUp(ctx context.Context, step WarmUp) error {
 	if err != nil {
 		return err
 	}
-	required, err := t.requiredHitRate(ctx, step.MinHitRatePercent)
+	stableHitRate, err := t.averageHitRate(ctx, t.snapshot.Deployments[t.state.Stable.Deployment].subject())
 	if err != nil {
 		return err
 	}
+	required := stableHitRate * float64(step.MinHitRatePercent) / 100
 	t.state.LastSampleAt = t.now
 	if settled && hitRate < required {
 		t.holdBelowStable(hitRate, required)

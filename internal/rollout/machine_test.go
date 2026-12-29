@@ -608,6 +608,26 @@ func TestColdStablePodsHoldTheRolloutUntilWarm(t *testing.T) {
 	}
 }
 
+func TestSlowStartOfAStablePodExtendsTheHold(t *testing.T) {
+	r := &run{pool: newPool(t), spec: testSpec()}
+	r.until(func(s State) bool { return s.Step == 3 })
+	replacement := &r.pool.deployments["v1"].Pods[0]
+	r.pool.restart(replacement)
+	replacement.Ready = false
+	readyAt := r.pool.now.Add(2 * r.spec.plateauTime())
+	r.until(func(State) bool { return !r.pool.now.Before(readyAt) })
+	if r.state.DisruptedAt.IsZero() {
+		t.Error("the hold ended before the pod was Ready")
+	}
+	r.pool.deployments["v1"].Pods[0].Ready = true
+	readyAt = r.pool.now
+	r.until(func(s State) bool { return s.DisruptedAt.IsZero() })
+	if held := r.pool.now.Sub(readyAt); held < r.spec.plateauTime() {
+		t.Errorf("held for %s after the pod became Ready, want at least %s", held, r.spec.plateauTime())
+	}
+	r.until(promoted)
+}
+
 func TestAnotherRestartExtendsTheHold(t *testing.T) {
 	r := &run{pool: newPool(t), spec: testSpec()}
 	r.until(func(s State) bool { return s.Step == 3 })
@@ -617,7 +637,7 @@ func TestAnotherRestartExtendsTheHold(t *testing.T) {
 	r.pool.now = r.pool.now.Add(warmUpTime)
 	r.pool.restart(&r.pool.deployments["v1"].Pods[1])
 	second := r.pool.now
-	r.until(func(s State) bool { return len(s.ColdPods) == 2 })
+	r.until(func(s State) bool { return s.StableSince.Equal(second) })
 	if !r.state.DisruptedAt.Equal(first) {
 		t.Error("another restart must not extend the timeout")
 	}
@@ -767,17 +787,17 @@ func TestFailedAnalysisIsNotRetriedByHand(t *testing.T) {
 	}
 }
 
-func TestRestartedPodsMustReachTheHitRateOfWarmOnes(t *testing.T) {
+func TestStableMustReturnToItsHitRateBeforeTheDisruption(t *testing.T) {
 	tests := []struct {
 		name       string
 		restarted  int
 		minPercent int
 		want       Phase
 	}{
-		{"one_restarted", 1, 80, PhaseRolledBack},
-		{"all_restarted", 3, 80, PhaseRolledBack},
-		{"lower_limit", 1, 30, PhaseStable},
-		{"lower_limit_all_restarted", 3, 30, PhaseStable},
+		{"one_cold_pod_hardly_lowers_it", 1, 80, PhaseStable},
+		{"two_cold_pods", 2, 80, PhaseRolledBack},
+		{"all_pods_cold", 3, 80, PhaseRolledBack},
+		{"lower_limit", 3, 30, PhaseStable},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

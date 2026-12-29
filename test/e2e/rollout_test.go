@@ -42,10 +42,13 @@ func TestRollouts(t *testing.T) {
 		testRollback(t, "errors", `{"failure-injection-rate":40,"failure-types":["server_error"]}`, "error rate")
 	})
 	t.Run("replaced_stable_pod_holds_the_rollout_until_warm", func(t *testing.T) {
-		testStableDisruption(t, "stable-replaced", func(p *pool, pod corev1.Pod) { p.deletePod(pod) })
+		// By then the other stable pod has all tenants cached and keeps them.
+		slowStart := chats
+		slowStart.stableReadyDelay = time.Minute
+		testStableDisruption(t, "stable-replaced", slowStart, func(p *pool, pod corev1.Pod) { p.deletePod(pod) })
 	})
 	t.Run("crashed_stable_container_holds_the_rollout_until_warm", func(t *testing.T) {
-		testStableDisruption(t, "stable-crashed", func(p *pool, pod corev1.Pod) { p.crashContainer(pod, "sim") })
+		testStableDisruption(t, "stable-crashed", chats, func(p *pool, pod corev1.Pod) { p.crashContainer(pod, "sim") })
 	})
 	t.Run("router_restarts_do_not_fail_a_healthy_canary", testRouterRestarts)
 	t.Run("rollout_without_traffic_is_held", func(t *testing.T) {
@@ -73,6 +76,7 @@ func testPromotion(t *testing.T) {
 
 	p.AssertReplicas(map[string]int32{"sim-v1": 0, "sim-v2": 2})
 	p.assertStrayUnused("v2")
+	p.AssertNoEvent("RouterNotFound")
 	if p.load.served("v2") == 0 {
 		t.Error("the promoted version served nothing")
 	}
@@ -183,16 +187,26 @@ func testUnevenTenants(t *testing.T) {
 	p.AssertReplicas(map[string]int32{"sim-v1": 0, "sim-v2": 2})
 }
 
-func testHitRateGap(t *testing.T) {
-	t.Parallel()
-	p := newPool(t, "hit-rate-gap", workload{canaryCache: tightCache, turns: 1, tenantPrefix: evenTenants})
+func outgrowCanaryCache(t *testing.T, namespace string, warmUpTimeout time.Duration) *pool {
+	t.Helper()
+	p := newPool(t, namespace, workload{canaryCache: tightCache, turns: 1, tenantPrefix: evenTenants})
 	p.UpdateSpec(func(s *v1alpha1.InferenceCanarySpec) {
 		// Random documents make the hit rate of a full cache noisy.
 		s.Analysis.WarmUpTolerancePercent = new(int32(10))
+		s.Steps[firstWarmUp].WaitFor.Timeout = metav1.Duration{Duration: warmUpTimeout}
+		// Samples pass until stable has cached the new documents, because TTFT is
+		// as slow there. The check must not finish before that.
+		s.Steps[firstLatencyCheck].Analyze.Count = 15
 	})
 	p.StartRollout("sim-v2")
 	p.WaitForStatus(10*time.Minute, reached(firstLatencyCheck))
 	p.load.documents.Store(5)
+	return p
+}
+
+func testHitRateGap(t *testing.T) {
+	t.Parallel()
+	p := outgrowCanaryCache(t, "hit-rate-gap", 8*time.Minute)
 	p.WaitForStatus(5*time.Minute, func(s v1alpha1.InferenceCanaryStatus) bool {
 		paused := meta.FindStatusCondition(s.Conditions, "Paused")
 		return s.Samples.Inconclusive >= 3 && paused != nil && paused.Reason == "CanaryBelowStableHitRate"
@@ -209,15 +223,7 @@ func testHitRateGap(t *testing.T) {
 
 func testHitRateGapTimeout(t *testing.T) {
 	t.Parallel()
-	p := newPool(t, "hit-rate-timeout", workload{canaryCache: tightCache, turns: 1, tenantPrefix: evenTenants})
-	p.UpdateSpec(func(s *v1alpha1.InferenceCanarySpec) {
-		// Random documents make the hit rate of a full cache noisy.
-		s.Analysis.WarmUpTolerancePercent = new(int32(10))
-		s.Steps[2].WaitFor.Timeout = metav1.Duration{Duration: 3 * time.Minute}
-	})
-	p.StartRollout("sim-v2")
-	p.WaitForStatus(10*time.Minute, reached(firstLatencyCheck))
-	p.load.documents.Store(5)
+	p := outgrowCanaryCache(t, "hit-rate-timeout", 3*time.Minute)
 	p.WaitForPhase(8*time.Minute, "RolledBack")
 	if status := p.Status(); status.RollbackCause != "WarmUpTimeout" || status.Rejected != nil || status.CurrentStep != firstLatencyCheck {
 		t.Errorf("cause = %s, rejected = %v at step %d; want WarmUpTimeout without a rejection at step %d",
@@ -247,9 +253,9 @@ func testUnacknowledgedRollback(t *testing.T) {
 	})
 }
 
-func testStableDisruption(t *testing.T, namespace string, disrupt func(*pool, corev1.Pod)) {
+func testStableDisruption(t *testing.T, namespace string, w workload, disrupt func(*pool, corev1.Pod)) {
 	t.Parallel()
-	p := newPool(t, namespace, chats)
+	p := newPool(t, namespace, w)
 	p.StartRollout("sim-v2")
 	p.WaitForStatus(5*time.Minute, reached(firstWarmUp))
 	disrupt(p, p.anyPod(client.MatchingLabels{"revision": "v1"}))

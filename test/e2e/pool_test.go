@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -43,6 +44,8 @@ type workload struct {
 	// tenantPrefix decides which tenants the canary gets: the router hashes their
 	// names to choose a version.
 	tenantPrefix string
+	// stableReadyDelay is how long a stable pod takes to become Ready.
+	stableReadyDelay time.Duration
 }
 
 type pool struct {
@@ -57,8 +60,9 @@ func newPool(t *testing.T, namespace string, w workload) *pool {
 
 	p.installController()
 	p.CreateFromFile("testdata/router.yaml", "e2e-namespace", namespace, "e2e/epp-image:placeholder", eppImage)
-	p.CreateFromFile("testdata/sim.yaml", "VERSION", "v1", "REPLICAS", "2", "CACHE_BLOCKS", ampleCache)
-	p.CreateFromFile("testdata/sim.yaml", "VERSION", "v2", "REPLICAS", "0", "CACHE_BLOCKS", w.canaryCache)
+	p.CreateFromFile("testdata/sim.yaml", "VERSION", "v1", "REPLICAS", "2", "CACHE_BLOCKS", ampleCache,
+		"READY_DELAY", strconv.Itoa(int(w.stableReadyDelay.Seconds())))
+	p.CreateFromFile("testdata/sim.yaml", "VERSION", "v2", "REPLICAS", "0", "CACHE_BLOCKS", w.canaryCache, "READY_DELAY", "0")
 	p.CreateFromFile("testdata/stray.yaml")
 	p.CreateFromFile("testdata/canary.yaml")
 	for _, name := range []string{"sim-v1", "router-epp", testkube.Release} {

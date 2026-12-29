@@ -220,7 +220,7 @@ func TestStatusRoundTripKeepsState(t *testing.T) {
 		LastSampleAt: at, Samples: 3, Failures: 2, Inconclusive: 1, ObservedShare: &share,
 		RollbackCause: rollout.CauseAborted, Reason: "r",
 		StableInstances: []rollout.Instance{{Name: "p", UID: "u", Restarts: 1}}, StableSince: at,
-		DisruptedAt: at, ColdPods: []string{"p"}, StableHitRatePercent: 60, BelowStableSince: at,
+		DisruptedAt: at, StableHitRatePercent: 60, BelowStableSince: at,
 		RouterInstances: []rollout.Instance{{Name: "r", UID: "v", Restarts: 2}}, RouterRestartedAt: at,
 		Protected: map[string]rollout.Protection{"a": {Deletion: true, TemplateChange: true}},
 	}

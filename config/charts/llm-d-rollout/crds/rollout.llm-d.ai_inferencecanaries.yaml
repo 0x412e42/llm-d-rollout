@@ -232,10 +232,9 @@ spec:
                   minHitRatePercent:
                     default: 80
                     description: |-
-                      MinHitRatePercent is the cache hit rate each of the pods must reach,
-                      relative to the stable pods that kept running, or to stable before the
-                      disruption if none did. 0 only waits for a plateau, and so does the hold
-                      before the first step.
+                      MinHitRatePercent is the cache hit rate all stable pods together must
+                      reach, relative to their hit rate before the disruption. 0 only waits for a
+                      plateau, and so does the hold before the first step.
                     format: int32
                     maximum: 100
                     minimum: 0
@@ -243,7 +242,7 @@ spec:
                   timeout:
                     default: 1h
                     description: |-
-                      Timeout rolls back when the pods have not warmed up. It also bounds the
+                      Timeout rolls back when the cache has not warmed up. It also bounds the
                       wait for the hit rates to settle after a router restart.
                     type: string
                 type: object
@@ -369,10 +368,6 @@ spec:
                 - deployment
                 - version
                 type: object
-              coldPods:
-                items:
-                  type: string
-                type: array
               conditions:
                 items:
                   description: Condition contains details for one aspect of the current
@@ -436,7 +431,8 @@ spec:
                 format: int32
                 type: integer
               disruptedAt:
-                description: DisruptedAt is when the rollout began to wait for ColdPods.
+                description: DisruptedAt is when the rollout began to wait for a warm
+                  stable cache.
                 format: date-time
                 type: string
               history:

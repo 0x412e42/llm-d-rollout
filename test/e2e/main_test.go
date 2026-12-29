@@ -67,6 +67,7 @@ func run(m *testing.M) (code int, err error) {
 	cluster, err = k3s.Run(ctx, k3sImage, testcontainers.WithCmdArgs(
 		"--disable=metrics-server",
 		"--kubelet-arg=sync-frequency=10s",
+		"--kubelet-arg=max-pods=200",
 	))
 	defer func() { _ = testcontainers.TerminateContainer(cluster) }()
 	if err != nil {
