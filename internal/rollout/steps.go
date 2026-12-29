@@ -159,6 +159,11 @@ func (t *tick) cacheSamples(ctx context.Context, subject Subject) ([]CacheSample
 }
 
 func (t *tick) analyze(ctx context.Context, step Analyze) error {
+	deadline := t.state.StepStartedAt.Add(step.Timeout)
+	if !t.now.Before(deadline) {
+		t.rollBack(CauseInsufficientData, fmt.Sprintf("waited %s for %d analysis samples, got %d", step.Timeout, step.Count, t.state.Samples))
+		return nil
+	}
 	comparableSince := t.state.AckedAt
 	if step.Check == CheckLatency {
 		comparableSince = t.state.WarmedAt
@@ -172,7 +177,7 @@ func (t *tick) analyze(ctx context.Context, step Analyze) error {
 		if !t.state.BelowStableSince.IsZero() {
 			target = t.hitRateGapTarget()
 		}
-		t.waitUntil(next, target)
+		t.waitUntil(earlier(next, deadline), target)
 		return nil
 	}
 	stable := t.snapshot.Deployments[t.state.Stable.Deployment]

@@ -37,15 +37,18 @@ func evaluate(check Check, limits Limits, percent int, comparison Comparison) (v
 	if regressed(stable.ITL, canary.ITL, limits.ITLIncreasePercent) {
 		failures = append(failures, fmt.Sprintf("ITL p95 %.4fs vs %.4fs on stable", *canary.ITL, *stable.ITL))
 	}
-	slowFirstToken := check == CheckLatency && regressed(stable.TTFT, canary.TTFT, limits.TTFTIncreasePercent)
+	slowFirstToken := ""
+	if check == CheckLatency {
+		slowFirstToken = describeSlowFirstToken(stable, canary, limits)
+	}
 	lowHitRate := canary.HitRate < limits.comparableHitRate(stable)
-	if slowFirstToken && !lowHitRate {
-		failures = append(failures, fmt.Sprintf("TTFT p95 %.4fs vs %.4fs on stable", *canary.TTFT, *stable.TTFT))
+	if slowFirstToken != "" && !lowHitRate {
+		failures = append(failures, slowFirstToken)
 	}
 	if len(failures) > 0 {
 		return verdictFail, strings.Join(failures, "; ")
 	}
-	if slowFirstToken {
+	if slowFirstToken != "" {
 		return verdictLowHitRate, ""
 	}
 
@@ -78,6 +81,20 @@ func canJudgeShare(limits Limits, percent int, comparison Comparison) bool {
 func shareDeviates(percent int, observed float64) bool {
 	share := float64(percent) / 100
 	return observed > 0 && math.Abs(observed-share) > min(share, 1-share)/2
+}
+
+// describeSlowFirstToken compares the canary's p95 with the p99 of stable. With
+// p95 on both sides, one version could show a cache hit and the other a miss,
+// although their hit rates hardly differ.
+func describeSlowFirstToken(stable, canary Stats, limits Limits) string {
+	switch {
+	case regressed(stable.TTFT, canary.TTFT, limits.TTFTIncreasePercent):
+		return fmt.Sprintf("TTFT p50 %.4fs vs %.4fs on stable", *canary.TTFT, *stable.TTFT)
+	case regressed(stable.TTFTP99, canary.TTFTP95, limits.TTFTP95IncreasePercent):
+		return fmt.Sprintf("TTFT p95 %.4fs vs p99 %.4fs on stable", *canary.TTFTP95, *stable.TTFTP99)
+	default:
+		return ""
+	}
 }
 
 func (l Limits) comparableHitRate(stable Stats) float64 {

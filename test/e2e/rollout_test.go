@@ -57,6 +57,7 @@ func TestRollouts(t *testing.T) {
 	t.Run("low_traffic_is_inconclusive", func(t *testing.T) {
 		testTrafficGap(t, "low-traffic", 1)
 	})
+	t.Run("rollout_without_traffic_is_rolled_back_at_the_timeout", testAnalysisTimeout)
 	t.Run("uneven_tenants_do_not_fail_a_healthy_canary", testUnevenTenants)
 	t.Run("canary_that_outgrows_its_cache_is_held_until_it_recovers", testHitRateGap)
 	t.Run("canary_that_stays_below_the_hit_rate_is_not_rejected", testHitRateGapTimeout)
@@ -77,6 +78,10 @@ func testPromotion(t *testing.T) {
 	p.AssertReplicas(map[string]int32{"sim-v1": 0, "sim-v2": 2})
 	p.assertStrayUnused("v2")
 	p.AssertNoEvent("RouterNotFound")
+	p.AssertNoEvent("AnalysisSampleFailed")
+	if p.load.newDocuments.Load() == 0 {
+		t.Error("the load sent no new documents")
+	}
 	if p.load.served("v2") == 0 {
 		t.Error("the promoted version served nothing")
 	}
@@ -175,6 +180,22 @@ func testTrafficGap(t *testing.T, namespace string, activeSessions int32) {
 	p.WaitForStatus(12*time.Minute, promoted)
 	p.AssertReplicas(map[string]int32{"sim-v1": 0, "sim-v2": 2})
 	p.AssertNoEvent("AnalysisSampleFailed")
+}
+
+func testAnalysisTimeout(t *testing.T) {
+	t.Parallel()
+	p := newPool(t, "analysis-timeout", chats)
+	p.UpdateSpec(func(s *v1alpha1.InferenceCanarySpec) {
+		s.Steps[firstLatencyCheck].Analyze.Timeout = metav1.Duration{Duration: 2 * time.Minute}
+	})
+	p.StartRollout("sim-v2")
+	p.WaitForStatus(10*time.Minute, reached(firstLatencyCheck))
+	p.load.active.Store(0)
+	p.WaitForPhase(5*time.Minute, "RolledBack")
+	if status := p.Status(); status.RollbackCause != "InsufficientData" || status.Rejected != nil {
+		t.Errorf("cause = %s, rejected = %v; want InsufficientData without a rejection", status.RollbackCause, status.Rejected)
+	}
+	p.AssertReplicas(map[string]int32{"sim-v1": 2, "sim-v2": 0})
 }
 
 func testUnevenTenants(t *testing.T) {

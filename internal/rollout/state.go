@@ -57,6 +57,7 @@ const (
 	CauseAckTimeout         RollbackCause = "AckTimeout"
 	CauseAnalysisFailed     RollbackCause = "AnalysisFailed"
 	CauseCanaryMissing      RollbackCause = "CanaryMissing"
+	CauseInsufficientData   RollbackCause = "InsufficientData"
 	CauseProgressTimeout    RollbackCause = "ProgressTimeout"
 	CauseSuperseded         RollbackCause = "Superseded"
 	CauseWarmUpTimeout      RollbackCause = "WarmUpTimeout"
@@ -64,7 +65,7 @@ const (
 	CauseStableWarmUpFailed RollbackCause = "StableWarmUpFailed"
 )
 
-var nonRejecting = []RollbackCause{CauseAckTimeout, CauseRouterWarmUpFailed, CauseStableWarmUpFailed, CauseWarmUpTimeout}
+var nonRejecting = []RollbackCause{CauseAckTimeout, CauseInsufficientData, CauseRouterWarmUpFailed, CauseStableWarmUpFailed, CauseWarmUpTimeout}
 
 func (c RollbackCause) Rejects() bool {
 	return !slices.Contains(nonRejecting, c)

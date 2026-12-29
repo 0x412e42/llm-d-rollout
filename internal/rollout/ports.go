@@ -57,7 +57,10 @@ type Stats struct {
 	ErrorRate float64
 	HitRate   float64
 	ITL       *float64
-	TTFT      *float64
+	// TTFT is the p50.
+	TTFT    *float64
+	TTFTP95 *float64
+	TTFTP99 *float64
 }
 
 type CacheSample struct {

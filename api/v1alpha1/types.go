@@ -189,6 +189,11 @@ type Analyze struct {
 	// +kubebuilder:default=1
 	// +kubebuilder:validation:Minimum=0
 	FailureLimit *int32 `json:"failureLimit,omitempty"`
+	// Timeout rolls back when there were too few samples that count. It starts
+	// again when a hold restarts the step, and stops while the rollout is paused.
+	// +kubebuilder:default="1h"
+	// +optional
+	Timeout metav1.Duration `json:"timeout,omitzero"`
 }
 
 // Analysis limits are relative to the stable version.
@@ -204,9 +209,15 @@ type Analysis struct {
 	// +kubebuilder:default=20
 	// +kubebuilder:validation:Minimum=0
 	MaxITLIncreasePercent *int32 `json:"maxITLIncreasePercent,omitempty"`
+	// MaxTTFTIncreasePercent compares the p50 of both versions.
 	// +kubebuilder:default=20
 	// +kubebuilder:validation:Minimum=0
 	MaxTTFTIncreasePercent *int32 `json:"maxTTFTIncreasePercent,omitempty"`
+	// MaxTTFTP95IncreasePercent compares the canary's p95 with the p99 of stable,
+	// so that a few more cache misses do not fail a sample.
+	// +kubebuilder:default=100
+	// +kubebuilder:validation:Minimum=0
+	MaxTTFTP95IncreasePercent *int32 `json:"maxTTFTP95IncreasePercent,omitempty"`
 	// MaxErrorRateIncreasePercent is in percentage points.
 	// +kubebuilder:default=5
 	// +kubebuilder:validation:Minimum=0
@@ -251,8 +262,8 @@ type InferenceCanaryStatus struct {
 	Phase              string `json:"phase,omitempty"`
 	Message            string `json:"message,omitempty"`
 	// RollbackCause is why the last rollback happened: Aborted, AckTimeout,
-	// AnalysisFailed, CanaryMissing, ProgressTimeout, RouterWarmUpFailed,
-	// StableWarmUpFailed, Superseded, or WarmUpTimeout.
+	// AnalysisFailed, CanaryMissing, InsufficientData, ProgressTimeout,
+	// RouterWarmUpFailed, StableWarmUpFailed, Superseded, or WarmUpTimeout.
 	RollbackCause string `json:"rollbackCause,omitempty"`
 	// Reason describes the last rollback in detail.
 	Reason string `json:"reason,omitempty"`
@@ -262,7 +273,8 @@ type InferenceCanaryStatus struct {
 	Previous *RevisionStatus `json:"previous,omitempty"`
 	// Rejected is the last rolled-back version. It is not retried until its
 	// version label or the deploymentRef changes. The causes AckTimeout,
-	// RouterWarmUpFailed, StableWarmUpFailed and WarmUpTimeout reject nothing.
+	// InsufficientData, RouterWarmUpFailed, StableWarmUpFailed and WarmUpTimeout
+	// reject nothing.
 	Rejected *RevisionStatus  `json:"rejected,omitempty"`
 	History  []RevisionStatus `json:"history,omitempty"`
 

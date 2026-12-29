@@ -61,11 +61,13 @@ type Analyze struct {
 	Interval     time.Duration
 	Count        int
 	FailureLimit int
+	Timeout      time.Duration
 }
 
 type Limits struct {
 	ITLIncreasePercent       int
 	TTFTIncreasePercent      int
+	TTFTP95IncreasePercent   int
 	ErrorRateIncreasePercent int
 	OverflowPercent          int
 	HitRateGapPoints         int
@@ -116,6 +118,9 @@ func (s Spec) Validate() error {
 			if step.Analyze.FailureLimit >= step.Analyze.Count {
 				return fmt.Errorf("steps[%d]: failureLimit must be below count", i)
 			}
+			if sampling := s.samplingTime(*step.Analyze); step.Analyze.Timeout <= sampling {
+				return fmt.Errorf("steps[%d]: analyze.timeout must exceed %s, the time its samples take", i, sampling)
+			}
 		default:
 			return fmt.Errorf("steps[%d]: one of setWeight, waitFor, analyze is required", i)
 		}
@@ -125,6 +130,10 @@ func (s Spec) Validate() error {
 
 func (s Spec) plateauTime() time.Duration {
 	return WarmUpWindows * s.Window
+}
+
+func (s Spec) samplingTime(step Analyze) time.Duration {
+	return s.Window + time.Duration(step.Count-1)*step.Interval
 }
 
 func (s Spec) warmUpBefore(index int) WarmUp {
