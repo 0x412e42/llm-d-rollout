@@ -44,7 +44,7 @@ func (t *tick) resetSamples() {
 	t.state.Samples = 0
 	t.state.Failures = 0
 	t.state.Inconclusive = 0
-	t.state.BelowStableHitRate = false
+	t.state.BelowStableSince = time.Time{}
 }
 
 func (t *tick) setWeight(ctx context.Context, step SetWeight) error {
@@ -89,7 +89,7 @@ func (t *tick) setWeight(ctx context.Context, step SetWeight) error {
 func (t *tick) warmUp(ctx context.Context, step WarmUp) error {
 	deadline := t.state.StepStartedAt.Add(step.Timeout)
 	if !t.now.Before(deadline) {
-		t.rollBack(CauseWarmUpTimeout, fmt.Sprintf("waited %s for %s", step.Timeout, t.warmUpTarget(step)))
+		t.endWarmUpAtTimeout(step)
 		return nil
 	}
 	// Earlier windows would include the plateau of the previous share.
@@ -122,23 +122,23 @@ func (t *tick) warmUp(ctx context.Context, step WarmUp) error {
 }
 
 func (t *tick) holdBelowStable(hitRate, required float64) {
-	if t.state.BelowStableHitRate {
+	if !t.state.BelowStableSince.IsZero() {
 		return
 	}
-	t.state.BelowStableHitRate = true
+	t.state.BelowStableSince = t.now
 	t.warn("CanaryBelowStableHitRate", fmt.Sprintf("the canary hit rate is %.1f%%, at least %.1f%% is required",
 		100*hitRate, 100*required))
 }
 
-func (t *tick) warmUpTarget(step WarmUp) string {
-	if t.state.BelowStableHitRate {
-		return hitRateTarget(step.MinHitRatePercent)
-	}
-	return "the canary cache to warm up"
+func (t *tick) endWarmUpAtTimeout(step WarmUp) {
+	t.rollBack(CauseWarmUpTimeout, fmt.Sprintf("waited %s for %s", step.Timeout, t.warmUpTarget(step)))
 }
 
-func hitRateTarget(percent int) string {
-	return fmt.Sprintf("the canary hit rate to reach %d%% of stable", percent)
+func (t *tick) warmUpTarget(step WarmUp) string {
+	if t.state.BelowStableSince.IsZero() {
+		return "the canary cache to warm up"
+	}
+	return fmt.Sprintf("the canary hit rate to reach %d%% of stable", step.MinHitRatePercent)
 }
 
 func (t *tick) settledHitRate(ctx context.Context, subject Subject) (hitRate float64, settled bool, err error) {
@@ -159,21 +159,19 @@ func (t *tick) cacheSamples(ctx context.Context, subject Subject) ([]CacheSample
 
 func (t *tick) analyze(ctx context.Context, step Analyze) error {
 	comparableSince := t.state.AckedAt
+	var warmUp WarmUp
 	if step.Check == CheckLatency {
 		comparableSince = t.state.WarmedAt
+		warmUp = t.spec.warmUpBefore(t.state.Step)
 	}
 	if t.state.StableSince.After(comparableSince) {
 		comparableSince = t.state.StableSince
 	}
-	minHitRatePercent := 0
-	if step.Check == CheckLatency {
-		minHitRatePercent = t.spec.warmUpBefore(t.state.Step).MinHitRatePercent
-	}
 	next := t.nextSample(comparableSince.Add(t.spec.Window), step.Interval)
 	if t.now.Before(next) {
 		target := fmt.Sprintf("analysis sample %d of %d", t.state.Samples+1, step.Count)
-		if t.state.BelowStableHitRate {
-			target = hitRateTarget(minHitRatePercent)
+		if !t.state.BelowStableSince.IsZero() {
+			target = t.warmUpTarget(warmUp)
 		}
 		t.waitUntil(next, target)
 		return nil
@@ -185,18 +183,28 @@ func (t *tick) analyze(ctx context.Context, step Analyze) error {
 		return fmt.Errorf("compare versions: %w", err)
 	}
 	t.state.LastSampleAt = t.now
-	t.state.ObservedShare = &comparison.ObservedShare
+	t.recordShare(comparison)
 	t.waitUntil(t.now.Add(step.Interval), "the next analysis sample")
 
-	result, detail := evaluate(step.Check, t.spec.Limits, t.state.AppliedPercent, comparison)
-	required := comparison.Stable.HitRate * float64(minHitRatePercent) / 100
-	if result == verdictPass && comparison.Canary.HitRate < required {
+	required := comparison.Stable.HitRate * float64(warmUp.MinHitRatePercent) / 100
+	belowStable := comparison.Canary.HitRate < required
+	check := step.Check
+	if belowStable {
+		// Cache misses alone can explain a slow first token.
+		check = CheckHealth
+	}
+	result, detail := evaluate(check, t.spec.Limits, t.state.AppliedPercent, comparison)
+	if belowStable && result == verdictPass {
 		t.state.Inconclusive++
-		t.waitUntil(t.now.Add(step.Interval), hitRateTarget(minHitRatePercent))
 		t.holdBelowStable(comparison.Canary.HitRate, required)
+		if t.now.Sub(t.state.BelowStableSince) >= warmUp.Timeout {
+			t.endWarmUpAtTimeout(warmUp)
+			return nil
+		}
+		t.waitUntil(t.now.Add(step.Interval), t.warmUpTarget(warmUp))
 		return nil
 	}
-	t.state.BelowStableHitRate = false
+	t.state.BelowStableSince = time.Time{}
 	if result == verdictInconclusive {
 		t.recordInconclusive(step, detail)
 		return nil
@@ -216,6 +224,18 @@ func (t *tick) analyze(ctx context.Context, step Analyze) error {
 		t.decide("AnalysisPassed", message)
 	}
 	return nil
+}
+
+func (t *tick) recordShare(comparison Comparison) {
+	percent, last := t.state.AppliedPercent, t.state.ObservedShare
+	if !canJudgeShare(t.spec.Limits, percent, comparison) {
+		return
+	}
+	t.state.ObservedShare = &comparison.ObservedShare
+	reported := last != nil && shareDeviates(percent, *last)
+	if !reported && shareDeviates(percent, comparison.ObservedShare) {
+		t.warn("ShareDeviates", fmt.Sprintf("the canary got %.1f%% of the requests at a share of %d%%", 100*comparison.ObservedShare, percent))
+	}
 }
 
 func (t *tick) recordInconclusive(step Analyze, detail string) {

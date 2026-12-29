@@ -33,10 +33,16 @@ const (
 	tightCache = "1024"
 )
 
+// evenTenants gives the canary 8 of the 40 tenants at 20% and 20 at 50%.
+const evenTenants = "t"
+
 type workload struct {
 	canaryCache string
 	// turns per chat. Later turns hit the cache even if it is small.
 	turns int
+	// tenantPrefix decides which tenants the canary gets: the router hashes their
+	// names to choose a version.
+	tenantPrefix string
 }
 
 type pool struct {
@@ -60,7 +66,7 @@ func newPool(t *testing.T, namespace string, w workload) *pool {
 	}
 	p.WaitForPhase(time.Minute, "Stable")
 
-	p.load = startLoad(t, p.proxyURL("services", "router-epp:8081", "/v1/chat/completions"), p.affinityHeader(), w.turns)
+	p.load = startLoad(t, p.proxyURL("services", "router-epp:8081", "/v1/chat/completions"), p.affinityHeader(), w)
 	testkube.WaitFor(t, time.Minute, func() error {
 		if served := p.load.served("v1"); served < 500 {
 			return fmt.Errorf("version v1 served %d requests, errors: %v", served, p.load.failures())

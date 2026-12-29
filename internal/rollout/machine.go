@@ -140,7 +140,6 @@ func (t *tick) protectionOf(deployment string) Protection {
 }
 
 func (t *tick) labelPods(ctx context.Context) error {
-	// Stable goes first, so the pool never runs without a stable pod.
 	for _, class := range []Class{ClassStable, ClassCanary, ClassOld, ClassPending} {
 		for name, deployment := range t.snapshot.Deployments {
 			if t.classOf(name) != class {
@@ -324,7 +323,7 @@ func (t *tick) rollBack(cause RollbackCause, message string) {
 	t.state.ColdPods = nil
 	t.state.RouterRestartedAt = time.Time{}
 	t.state.Inconclusive = 0
-	t.state.BelowStableHitRate = false
+	t.state.BelowStableSince = time.Time{}
 	t.state.RollbackCause = cause
 	t.state.Reason = message
 	t.warn(string(cause), fmt.Sprintf("rolling back version %s: %s", t.state.Canary.Version, message))
@@ -394,6 +393,7 @@ func (t *tick) resume() {
 	t.state.StepStartedAt = t.state.StepStartedAt.Add(paused)
 	t.state.DisruptedAt = t.withoutPause(t.state.DisruptedAt)
 	t.state.RouterRestartedAt = t.withoutPause(t.state.RouterRestartedAt)
+	t.state.BelowStableSince = t.withoutPause(t.state.BelowStableSince)
 	t.state.PausedAt = time.Time{}
 	t.decide("Resumed", "the rollout continues")
 }

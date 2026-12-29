@@ -114,8 +114,8 @@ type State struct {
 	// StableHitRatePercent is the cache hit rate before DisruptedAt, or 0 if
 	// there was too little traffic to tell.
 	StableHitRatePercent int
-	// BelowStableHitRate holds the canary while its hit rate is too low.
-	BelowStableHitRate bool
+	// BelowStableSince is when the current hold for a low canary hit rate began.
+	BelowStableSince time.Time
 
 	// RouterInstances are the router pods that have been Ready. Any other one
 	// starts without an index of the caches.

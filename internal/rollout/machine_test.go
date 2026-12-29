@@ -1,6 +1,7 @@
 package rollout
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -48,6 +49,9 @@ type pool struct {
 	restartedHitRate float64
 	// canaryHitRate is where the hit rate of the canary settles.
 	canaryHitRate float64
+	// observedShare replaces the loaded share unless it is 0.
+	observedShare float64
+	overflowRate  float64
 }
 
 func newPool(t *testing.T) *pool {
@@ -192,7 +196,8 @@ func (p *pool) Compare(_ context.Context, stable, canary Subject, _ time.Duratio
 		Stable:        Stats{Requests: p.requests, HitRate: p.averageHitRate(stable, p.now), ITL: &stableITL, TTFT: &stableTTFT},
 		Canary:        Stats{Requests: p.requests, HitRate: p.averageHitRate(canary, p.now), ErrorRate: p.canaryErrors, ITL: &p.canaryITL, TTFT: &canaryTTFT},
 		Drawn:         10 * p.requests,
-		ObservedShare: float64(p.loaded) / 100,
+		ObservedShare: cmp.Or(p.observedShare, float64(p.loaded)/100),
+		OverflowRate:  p.overflowRate,
 	}, nil
 }
 
@@ -631,7 +636,7 @@ func TestVersionIsRetriedByHandAfterWarmUpTimeout(t *testing.T) {
 func TestCanaryBelowTheHitRateOfStableIsHeldThenRolledBack(t *testing.T) {
 	r := &run{pool: newPool(t), spec: testSpec()}
 	r.pool.canaryHitRate = warmHitRate / 2
-	r.until(func(s State) bool { return s.BelowStableHitRate })
+	r.until(func(s State) bool { return !s.BelowStableSince.IsZero() })
 	if r.state.Step != 2 || r.state.AppliedPercent != 10 {
 		t.Errorf("held at step %d with %d%%, want step 2 with 10%%", r.state.Step, r.state.AppliedPercent)
 	}
@@ -640,7 +645,7 @@ func TestCanaryBelowTheHitRateOfStableIsHeldThenRolledBack(t *testing.T) {
 	if held := r.pool.now.Sub(stepStartedAt); held < r.spec.Steps[2].WarmUp.Timeout {
 		t.Errorf("rolled back after %s, want %s", held, r.spec.Steps[2].WarmUp.Timeout)
 	}
-	if r.state.BelowStableHitRate {
+	if !r.state.BelowStableSince.IsZero() {
 		t.Error("the hold outlived the rollback")
 	}
 	if n := countOf(r.events, "CanaryBelowStableHitRate"); n != 1 {
@@ -653,10 +658,10 @@ func TestCanaryBelowTheHitRateOfStableIsHeldThenRolledBack(t *testing.T) {
 func TestHeldCanaryContinuesOnceItReachesTheHitRateOfStable(t *testing.T) {
 	r := &run{pool: newPool(t), spec: testSpec()}
 	r.pool.canaryHitRate = warmHitRate / 2
-	r.until(func(s State) bool { return s.BelowStableHitRate })
+	r.until(func(s State) bool { return !s.BelowStableSince.IsZero() })
 	r.pool.canaryHitRate = warmHitRate
 	r.until(func(s State) bool { return s.Step == 3 })
-	if r.state.BelowStableHitRate {
+	if !r.state.BelowStableSince.IsZero() {
 		t.Error("the hold outlived the warm-up")
 	}
 	r.until(promoted)
@@ -832,9 +837,9 @@ func TestLatencyCheckCannotPassBelowTheHitRateOfStable(t *testing.T) {
 	r := &run{pool: newPool(t), spec: testSpec()}
 	r.until(func(s State) bool { return s.Step == 3 })
 	r.pool.canaryHitRate = warmHitRate / 2
-	later := r.pool.now.Add(time.Hour)
+	later := r.pool.now.Add(10 * time.Minute)
 	r.until(func(State) bool { return r.pool.now.After(later) })
-	if r.state.Step != 3 || r.state.Samples != 0 || r.state.Inconclusive == 0 || !r.state.BelowStableHitRate {
+	if r.state.Step != 3 || r.state.Samples != 0 || r.state.Inconclusive == 0 || r.state.BelowStableSince.IsZero() {
 		t.Errorf("state = %+v, want step 3 held with inconclusive samples only", r.state)
 	}
 	if n := countOf(r.events, "CanaryBelowStableHitRate"); n != 1 {
@@ -842,7 +847,7 @@ func TestLatencyCheckCannotPassBelowTheHitRateOfStable(t *testing.T) {
 	}
 	r.pool.canaryHitRate = warmHitRate
 	r.until(func(s State) bool { return s.Samples == 1 })
-	if r.state.BelowStableHitRate || r.state.Inconclusive != 0 {
+	if !r.state.BelowStableSince.IsZero() || r.state.Inconclusive != 0 {
 		t.Errorf("state = %+v, want the hold to end with the first passed sample", r.state)
 	}
 	r.until(promoted)
@@ -860,15 +865,62 @@ func TestHealthCheckPassesOnAColdCanary(t *testing.T) {
 	}
 }
 
-func TestSlowFirstTokenFailsDespiteALowHitRate(t *testing.T) {
+func TestSlowFirstTokenAtALowHitRateRejectsNothing(t *testing.T) {
+	r := &run{pool: newPool(t), spec: testSpec()}
+	r.until(func(s State) bool { return s.Step == 3 })
+	r.pool.canaryHitRate, r.pool.canaryTTFT = warmHitRate/2, 0.5
+	r.until(func(s State) bool { return !s.BelowStableSince.IsZero() })
+	heldSince := r.state.BelowStableSince
+	r.until(inPhase(PhaseRolledBack))
+	if held := r.pool.now.Sub(heldSince); held < r.spec.Steps[2].WarmUp.Timeout {
+		t.Errorf("rolled back after %s, want %s", held, r.spec.Steps[2].WarmUp.Timeout)
+	}
+	if slices.Contains(r.events, "AnalysisSampleFailed") {
+		t.Error("a slow first token failed a sample despite the low hit rate")
+	}
+	r.pool.canaryHitRate, r.pool.canaryTTFT = warmHitRate, 0.1
+	assertRetriedOnlyByHand(t, r, CauseWarmUpTimeout)
+}
+
+func TestDegradedCanaryFailsAtALowHitRate(t *testing.T) {
+	tests := map[string]func(*run){
+		"slow_tokens": func(r *run) { r.pool.canaryITL = 0.02 },
+		"errors":      func(r *run) { r.pool.canaryErrors = 0.9 },
+		"overflow":    func(r *run) { r.pool.overflowRate = 0.2 },
+		"slow_first_token_with_any_hit_rate_accepted": func(r *run) {
+			r.pool.canaryTTFT = 0.5
+			r.spec.Steps[2].WarmUp.MinHitRatePercent = 0
+		},
+	}
+	for name, degrade := range tests {
+		t.Run(name, func(t *testing.T) {
+			r := &run{pool: newPool(t), spec: testSpec()}
+			r.until(func(s State) bool { return s.Step == 3 })
+			r.pool.canaryHitRate = warmHitRate / 2
+			degrade(r)
+			r.until(inPhase(PhaseRolledBack))
+			if r.state.RollbackCause != CauseAnalysisFailed || r.state.Rejected == nil {
+				t.Errorf("cause = %s, rejected = %v; want %s with a rejection", r.state.RollbackCause, r.state.Rejected, CauseAnalysisFailed)
+			}
+		})
+	}
+}
+
+func TestPauseStopsTheTimeoutOfALowHitRate(t *testing.T) {
 	r := &run{pool: newPool(t), spec: testSpec()}
 	r.until(func(s State) bool { return s.Step == 3 })
 	r.pool.canaryHitRate = warmHitRate / 2
-	r.pool.canaryTTFT = 0.5
-	r.until(inPhase(PhaseRolledBack))
-	if r.state.RollbackCause != CauseAnalysisFailed {
-		t.Errorf("cause = %s, want %s", r.state.RollbackCause, CauseAnalysisFailed)
+	r.until(func(s State) bool { return !s.BelowStableSince.IsZero() })
+	r.spec.Paused = true
+	r.until(func(s State) bool { return !s.PausedAt.IsZero() })
+	r.pool.now = r.pool.now.Add(2 * r.spec.Steps[2].WarmUp.Timeout)
+	r.spec.Paused = false
+	r.until(func(s State) bool { return s.Inconclusive == 3 })
+	if r.state.Phase != PhaseProgressing {
+		t.Errorf("phase = %s, want %s", r.state.Phase, PhaseProgressing)
 	}
+	r.pool.canaryHitRate = warmHitRate
+	r.until(promoted)
 }
 
 func TestFewerStablePodsAreNoDisruption(t *testing.T) {
@@ -1018,7 +1070,7 @@ func TestEvaluateSeparateSignals(t *testing.T) {
 		{"same_error_rate_with_more_requests", Comparison{Stable: failing(7000, 0), Canary: failing(5000, 0.12), Drawn: 1000, ObservedShare: 0.1}, verdictFail},
 		{"many_errors", Comparison{Stable: failing(700, 0), Canary: failing(150, 0.4), Drawn: 1000, ObservedShare: 0.1}, verdictFail},
 		{"overflow", Comparison{Stable: healthy, Canary: healthy, Drawn: 1000, ObservedShare: 0.1, OverflowRate: 0.2}, verdictFail},
-		{"share_gap", Comparison{Stable: healthy, Canary: healthy, Drawn: 1000, ObservedShare: 0.3}, verdictFail},
+		{"share_deviates", Comparison{Stable: healthy, Canary: healthy, Drawn: 1000, ObservedShare: 0.9}, verdictPass},
 		{"no_tokens", Comparison{Stable: healthy, Canary: Stats{Requests: 100}, Drawn: 1000, ObservedShare: 0.1}, verdictInconclusive},
 	}
 	for _, test := range tests {
@@ -1030,33 +1082,54 @@ func TestEvaluateSeparateSignals(t *testing.T) {
 	}
 }
 
-func TestShareGapDependsOnTheNumberOfRequests(t *testing.T) {
+func TestCanaryWithoutRequestsFailsOnlyWithEnoughTraffic(t *testing.T) {
 	latency := 0.01
-	healthy := Stats{Requests: 100, ITL: &latency}
-	failing := Stats{Requests: 100, ErrorRate: 0.9, ITL: &latency}
+	stats := func(requests float64) Stats { return Stats{Requests: requests, ITL: &latency} }
 	tests := []struct {
-		name     string
-		percent  int
-		drawn    float64
-		observed float64
-		canary   Stats
-		want     verdict
+		name           string
+		percent        int
+		stable, canary float64
+		want           verdict
 	}{
-		{"within_noise", 50, 750, 0.4, healthy, verdictPass},
-		{"same_gap_with_more_requests", 50, 7500, 0.4, healthy, verdictFail},
-		{"too_few_requests", 5, 700, 0.05, healthy, verdictInconclusive},
-		{"enough_requests", 5, 800, 0.05, healthy, verdictPass},
-		{"too_few_requests_at_a_high_share", 95, 700, 0.95, healthy, verdictInconclusive},
-		{"gap_beyond_the_noise_of_few_requests", 5, 700, 0.5, healthy, verdictFail},
-		{"errors_with_too_few_requests", 5, 700, 0.05, failing, verdictFail},
-		{"nothing_drawn", 5, 0, 0, healthy, verdictInconclusive},
+		{"no_requests", 10, 200, 0, verdictFail},
+		{"no_requests_expected_yet", 10, 199, 0, verdictInconclusive},
+		{"no_requests_at_a_high_share", 95, 30, 0, verdictFail},
+		{"few_requests", 10, 1000, 1, verdictInconclusive},
+		{"no_traffic", 10, 0, 0, verdictInconclusive},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			comparison := Comparison{Stable: healthy, Canary: test.canary, Drawn: test.drawn, ObservedShare: test.observed}
+			comparison := Comparison{Stable: stats(test.stable), Canary: stats(test.canary), Drawn: test.stable + test.canary}
 			if got, detail := evaluate(CheckHealth, testSpec().Limits, test.percent, comparison); got != test.want {
 				t.Errorf("verdict = %d (%s), want %d", got, detail, test.want)
 			}
 		})
+	}
+}
+
+func TestShareDeviationIsReportedOncePerShare(t *testing.T) {
+	r := &run{pool: newPool(t), spec: testSpec()}
+	r.pool.observedShare = 0.9
+	r.until(promoted)
+	if n := countOf(r.events, "ShareDeviates"); n != 2 {
+		t.Errorf("ShareDeviates reported %d times, want once at 10%% and once at 50%%", n)
+	}
+	if slices.Contains(r.events, "AnalysisSampleFailed") || slices.Contains(r.events, "AnalysisInconclusive") {
+		t.Errorf("events = %v, want no failed or inconclusive samples", r.events)
+	}
+}
+
+func TestShareIsNotRecordedWithoutEnoughTraffic(t *testing.T) {
+	r := &run{pool: newPool(t), spec: testSpec()}
+	r.until(func(s State) bool { return s.Step == 1 })
+	r.pool.requests, r.pool.observedShare = 1, 0.9
+	r.until(func(s State) bool { return s.Inconclusive == 3 })
+	if r.state.ObservedShare != nil || slices.Contains(r.events, "ShareDeviates") {
+		t.Errorf("share = %v, events %v; want neither a share nor a warning", r.state.ObservedShare, r.events)
+	}
+	r.pool.requests = 100
+	r.until(func(s State) bool { return s.Samples == 1 })
+	if !slices.Contains(r.events, "ShareDeviates") {
+		t.Error("the deviation is not reported once there is enough traffic")
 	}
 }

@@ -92,10 +92,12 @@ Set 0 to accept any plateau. Without enough stable traffic to compare with, as a
 `setWeight: 100`, a plateau is enough.
 
 `analyze: Latency` needs that hit rate too. While the canary is below the
-`minHitRatePercent` of the preceding `waitFor`, samples are inconclusive: they cannot
-pass, and the share is held with the same reason. A sample whose TTFT, ITL, errors,
-overflow, or share is out of bounds still fails. `analyze: Health` ignores the hit rate,
-because it usually runs before `waitFor`.
+`minHitRatePercent` of the preceding `waitFor`, cache misses alone can explain a high
+TTFT. So TTFT is not compared, and a sample is inconclusive instead of passed. The
+share is held with the same reason. If the hit rate stays too low for the `timeout` of
+that `waitFor`, the rollout rolls back with `WarmUpTimeout`, which does not reject the
+version. A sample whose ITL, errors, or overflow is out of bounds still fails.
+`analyze: Health` ignores the hit rate, because it usually runs before `waitFor`.
 
 How long the canary takes to warm up also depends on `revisionGating.affinity` of the
 screener, which the controller does not read. The finer the key, the more prefixes the canary has to
@@ -123,7 +125,7 @@ a version was rolled back. Every cause rejects the version, except four:
 - `StableWarmUpFailed`: stable pods stayed cold, which says nothing about the
   canary. Usually a pod had fewer than `minRequests` per window.
 - `WarmUpTimeout`: the canary's hit rate did not plateau, or stayed too far below
-  stable, for `waitFor.timeout`.
+  stable, for `waitFor.timeout`, during `waitFor` or a later `analyze: Latency`.
   Usually it cannot hold the working set at its share and replica count. Raise
   `canaryReplicas` or lower `setWeight` before a retry.
 
@@ -162,19 +164,19 @@ controller is gone, and are removed the same way.
 | ITL p95 | `vllm:inter_token_latency_seconds` | from the start |
 | Errors | EPP selections minus vLLM completions | from the start |
 | Overflow | `revision_overflow_total` from the canary | from the start |
-| Share gap | canary part of `revision_selection_total` | from the start |
-| TTFT p95 | `vllm:time_to_first_token_seconds` | after `waitFor: Warm` |
+| Canary without requests | `revision_selection_total` | from the start |
+| TTFT p95 | `vllm:time_to_first_token_seconds` | after `waitFor: Warm`, while the hit rate is high enough |
 
 A sample with fewer than `minRequests` per version does not count. The rollout
-holds its share until there is enough traffic, without a time limit. The same goes for
-a `Latency` sample with a low hit rate.
+holds its share until there is enough traffic, without a time limit.
 
-The observed share, counted before overflow, may differ from the share `p` that was
-set by `2 * sqrt(p * (1 - p) * 10 / requests)`: 12 points at 50% and 700 requests per
-window, 3 points at 50% and 10000. If that margin is as large as the smaller of the
-two shares, the sample does not count: 5% needs 760 requests per window, 20% needs
-160. The factor 10 is there because affinity sends all requests of a session or tenant
-to one version.
+A sample fails if the canary got no requests at all, although its share of the traffic
+would be at least `minRequests`. Otherwise the observed share is only a diagnostic, in
+`status.observedShare`. With affinity each key belongs to one version, so the share
+depends on which keys the canary has and does not converge with more requests. That EPP
+applies the share that was set is checked by `setWeight`. If the observed share is off
+by more than half of the smaller of the two shares, for example below 10% or above 30%
+at `setWeight: 20`, the event `ShareDeviates` reports it once per `setWeight`.
 
 ## Limits
 
@@ -187,13 +189,11 @@ to one version.
   in the pool, including pending ones. The controller cannot prevent it.
 - A pod without any class label gets traffic until the controller labels it.
 - `trafficSplit.routes` to the canary add traffic on top of its percent, and
-  `affinity.prefixCache` may exceed it by `shareSlack`. With many requests per
-  window either can fail the share gap. So can affinity keys with far more than 10
-  requests per window.
-- The version of an affinity key depends only on its value and the shares. If a few
-  tenants send most requests, the share can miss in every sample, and a healthy canary
-  is rejected. A tenant key needs about one active tenant of similar size per 10
-  requests in a window: 70 at 700 requests.
+  `affinity.prefixCache` may exceed it by `shareSlack`.
+- The version of an affinity key depends only on its value and the shares. With few
+  tenants, or a few that send most requests, the canary can get far more or less traffic
+  than its share. If it has no active tenant at all, the check fails and a healthy
+  canary is rejected.
 - `abort` has no effect after `Switching`. To go back, set `deploymentRef` to
   the previous Deployment.
 - Deleting the InferenceCanary leaves the split, labels, and replicas as they are.

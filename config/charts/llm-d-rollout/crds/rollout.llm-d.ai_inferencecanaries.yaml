@@ -251,9 +251,10 @@ spec:
                         check:
                           default: Health
                           description: |-
-                            Check Health compares ITL, errors, overflow, and the share gap. Check
-                            Latency adds TTFT and needs a waitFor after the last setWeight. It cannot
-                            pass while the canary's hit rate is below minHitRatePercent of that waitFor.
+                            Check Health compares ITL, errors, and overflow, and fails if the canary
+                            gets no requests. Check Latency adds TTFT and needs a waitFor after the last
+                            setWeight. While the canary's hit rate is below minHitRatePercent of that
+                            waitFor, it ignores TTFT and cannot pass.
                           enum:
                           - Health
                           - Latency
@@ -307,8 +308,9 @@ spec:
                           minimum: 0
                           type: integer
                         timeout:
-                          description: Timeout rolls back when the check has not become
-                            true.
+                          description: |-
+                            Timeout rolls back when the check has not become true. It also bounds how
+                            long the hit rate may stay below minHitRatePercent in a later analyze.
                           type: string
                       required:
                       - timeout
@@ -342,11 +344,12 @@ spec:
               appliedPercent:
                 format: int32
                 type: integer
-              belowStableHitRate:
+              belowStableSince:
                 description: |-
-                  BelowStableHitRate is set while the canary's hit rate is below
-                  waitFor.minHitRatePercent.
-                type: boolean
+                  BelowStableSince is when the canary's hit rate was first seen below
+                  minHitRatePercent of stable. It is unset once the rate is high enough.
+                format: date-time
+                type: string
               canary:
                 properties:
                   deployment:
@@ -446,8 +449,9 @@ spec:
                 type: integer
               observedShare:
                 description: |-
-                  ObservedShare is the canary's fraction of requests in the last sample,
-                  before overflow.
+                  ObservedShare is the canary's fraction of requests, before overflow, in the
+                  last sample with enough of them. It is a diagnostic: with affinity it
+                  depends on the keys and may stay away from appliedPercent.
                 type: string
               pausedAt:
                 format: date-time

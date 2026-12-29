@@ -104,7 +104,7 @@ func toState(in v1alpha1.InferenceCanaryStatus) rollout.State {
 		DisruptedAt:          toTime(in.DisruptedAt),
 		ColdPods:             slices.Clone(in.ColdPods),
 		StableHitRatePercent: int(in.StableHitRatePercent),
-		BelowStableHitRate:   in.BelowStableHitRate,
+		BelowStableSince:     toTime(in.BelowStableSince),
 		RouterInstances:      toInstances(in.RouterInstances),
 		RouterRestartedAt:    toTime(in.RouterRestartedAt),
 
@@ -149,7 +149,7 @@ func applyState(state rollout.State, out *v1alpha1.InferenceCanaryStatus) {
 	out.DisruptedAt = fromTime(state.DisruptedAt)
 	out.ColdPods = slices.Clone(state.ColdPods)
 	out.StableHitRatePercent = int32(state.StableHitRatePercent)
-	out.BelowStableHitRate = state.BelowStableHitRate
+	out.BelowStableSince = fromTime(state.BelowStableSince)
 	out.RouterInstances = fromInstances(state.RouterInstances)
 	out.RouterRestartedAt = fromTime(state.RouterRestartedAt)
 	out.Protected = map[string]v1alpha1.ProtectionStatus{}

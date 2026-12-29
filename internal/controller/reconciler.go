@@ -192,7 +192,7 @@ func setConditions(canary *v1alpha1.InferenceCanary, outcome rollout.Outcome, ti
 		set(conditionPaused, true, "StableDisrupted", canary.Status.Message)
 	case outcome.RouterCold:
 		set(conditionPaused, true, "RouterRestarted", canary.Status.Message)
-	case outcome.State.BelowStableHitRate:
+	case !outcome.State.BelowStableSince.IsZero():
 		set(conditionPaused, true, "CanaryBelowStableHitRate", canary.Status.Message)
 	case outcome.State.Inconclusive > 0:
 		set(conditionPaused, true, "InsufficientData", "the share is held until both versions get enough requests")

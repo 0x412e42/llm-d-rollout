@@ -25,7 +25,7 @@ const (
 	lastLatencyCheck  = 6
 )
 
-var chats = workload{canaryCache: ampleCache, turns: 5}
+var chats = workload{canaryCache: ampleCache, turns: 5, tenantPrefix: evenTenants}
 
 func TestRollouts(t *testing.T) {
 	shared := testkube.Namespace{T: t, Kube: kube}
@@ -49,12 +49,14 @@ func TestRollouts(t *testing.T) {
 	})
 	t.Run("router_restarts_do_not_fail_a_healthy_canary", testRouterRestarts)
 	t.Run("rollout_without_traffic_is_held", func(t *testing.T) {
-		testTrafficGap(t, "traffic-gap", 0, "needs 20 requests per version")
+		testTrafficGap(t, "traffic-gap", 0)
 	})
 	t.Run("low_traffic_is_inconclusive", func(t *testing.T) {
-		testTrafficGap(t, "low-traffic", 4, "too few to judge a share")
+		testTrafficGap(t, "low-traffic", 1)
 	})
+	t.Run("uneven_tenants_do_not_fail_a_healthy_canary", testUnevenTenants)
 	t.Run("canary_that_outgrows_its_cache_is_held_until_it_recovers", testHitRateGap)
+	t.Run("canary_that_stays_below_the_hit_rate_is_not_rejected", testHitRateGapTimeout)
 	t.Run("rollback_finishes_without_the_router", testUnacknowledgedRollback)
 	t.Run("canary_with_a_small_cache_is_retried_with_more_replicas", testRetryAfterWarmUpTimeout)
 }
@@ -85,7 +87,7 @@ func promoted(s v1alpha1.InferenceCanaryStatus) bool {
 
 func testRetryAfterWarmUpTimeout(t *testing.T) {
 	t.Parallel()
-	p := newPool(t, "small-cache", workload{canaryCache: tightCache, turns: 1})
+	p := newPool(t, "small-cache", workload{canaryCache: tightCache, turns: 1, tenantPrefix: evenTenants})
 	p.UpdateSpec(func(s *v1alpha1.InferenceCanarySpec) {
 		// Random documents make the hit rate of a full cache noisy.
 		s.Analysis.WarmUpTolerancePercent = new(int32(10))
@@ -94,7 +96,7 @@ func testRetryAfterWarmUpTimeout(t *testing.T) {
 		s.Steps[2].WaitFor.Timeout = metav1.Duration{Duration: 3 * time.Minute}
 	})
 	p.StartRollout("sim-v2")
-	p.WaitForStatus(6*time.Minute, func(s v1alpha1.InferenceCanaryStatus) bool { return s.BelowStableHitRate })
+	p.WaitForStatus(6*time.Minute, func(s v1alpha1.InferenceCanaryStatus) bool { return s.BelowStableSince != nil })
 	p.WaitForEvent("CanaryBelowStableHitRate")
 	p.WaitForPhase(4*time.Minute, "RolledBack")
 	if status := p.Status(); status.RollbackCause != "WarmUpTimeout" || status.Rejected != nil {
@@ -148,13 +150,15 @@ func (p *pool) waitForRouterHold() {
 	}
 }
 
-func testTrafficGap(t *testing.T, namespace string, activeSessions int32, detail string) {
+func testTrafficGap(t *testing.T, namespace string, activeSessions int32) {
 	t.Parallel()
 	p := newPool(t, namespace, chats)
 	p.StartRollout("sim-v2")
 	p.WaitForStatus(10*time.Minute, reached(firstLatencyCheck))
 	p.load.active.Store(activeSessions)
-	p.WaitForStatus(5*time.Minute, func(s v1alpha1.InferenceCanaryStatus) bool { return strings.Contains(s.Message, detail) })
+	p.WaitForStatus(5*time.Minute, func(s v1alpha1.InferenceCanaryStatus) bool {
+		return strings.Contains(s.Message, "needs 20 requests per version")
+	})
 	p.WaitForStatus(3*time.Minute, func(s v1alpha1.InferenceCanaryStatus) bool {
 		paused := meta.FindStatusCondition(s.Conditions, "Paused")
 		return s.Samples.Inconclusive >= 3 && paused != nil && paused.Reason == "InsufficientData"
@@ -169,17 +173,25 @@ func testTrafficGap(t *testing.T, namespace string, activeSessions int32, detail
 	p.AssertNoEvent("AnalysisSampleFailed")
 }
 
+func testUnevenTenants(t *testing.T) {
+	t.Parallel()
+	p := newPool(t, "uneven-tenants", workload{canaryCache: ampleCache, turns: 5, tenantPrefix: "tenant-"})
+	p.StartRollout("sim-v2")
+	p.WaitForStatus(20*time.Minute, promoted)
+	p.WaitForEvent("ShareDeviates")
+	p.AssertNoEvent("AnalysisSampleFailed")
+	p.AssertReplicas(map[string]int32{"sim-v1": 0, "sim-v2": 2})
+}
+
 func testHitRateGap(t *testing.T) {
 	t.Parallel()
-	p := newPool(t, "hit-rate-gap", workload{canaryCache: tightCache, turns: 1})
+	p := newPool(t, "hit-rate-gap", workload{canaryCache: tightCache, turns: 1, tenantPrefix: evenTenants})
 	p.UpdateSpec(func(s *v1alpha1.InferenceCanarySpec) {
 		// Random documents make the hit rate of a full cache noisy.
 		s.Analysis.WarmUpTolerancePercent = new(int32(10))
 	})
 	p.StartRollout("sim-v2")
 	p.WaitForStatus(10*time.Minute, reached(firstLatencyCheck))
-	// Without this, the misses would fail the TTFT check first.
-	p.reconfigureSimulators("v2", `{"latencies":{"prefill-time-per-token":"0s"}}`)
 	p.load.documents.Store(5)
 	p.WaitForStatus(5*time.Minute, func(s v1alpha1.InferenceCanaryStatus) bool {
 		paused := meta.FindStatusCondition(s.Conditions, "Paused")
@@ -193,6 +205,26 @@ func testHitRateGap(t *testing.T) {
 	p.WaitForStatus(12*time.Minute, promoted)
 	p.AssertReplicas(map[string]int32{"sim-v1": 0, "sim-v2": 2})
 	p.AssertNoEvent("AnalysisSampleFailed")
+}
+
+func testHitRateGapTimeout(t *testing.T) {
+	t.Parallel()
+	p := newPool(t, "hit-rate-timeout", workload{canaryCache: tightCache, turns: 1, tenantPrefix: evenTenants})
+	p.UpdateSpec(func(s *v1alpha1.InferenceCanarySpec) {
+		// Random documents make the hit rate of a full cache noisy.
+		s.Analysis.WarmUpTolerancePercent = new(int32(10))
+		s.Steps[2].WaitFor.Timeout = metav1.Duration{Duration: 3 * time.Minute}
+	})
+	p.StartRollout("sim-v2")
+	p.WaitForStatus(10*time.Minute, reached(firstLatencyCheck))
+	p.load.documents.Store(5)
+	p.WaitForPhase(8*time.Minute, "RolledBack")
+	if status := p.Status(); status.RollbackCause != "WarmUpTimeout" || status.Rejected != nil || status.CurrentStep != firstLatencyCheck {
+		t.Errorf("cause = %s, rejected = %v at step %d; want WarmUpTimeout without a rejection at step %d",
+			status.RollbackCause, status.Rejected, status.CurrentStep, firstLatencyCheck)
+	}
+	p.AssertNoEvent("AnalysisSampleFailed")
+	p.AssertReplicas(map[string]int32{"sim-v1": 2, "sim-v2": 0})
 }
 
 func testUnacknowledgedRollback(t *testing.T) {
