@@ -100,6 +100,15 @@ spec:
                     type: integer
                   maxTTFTIncreasePercent:
                     default: 20
+                    description: MaxTTFTIncreasePercent compares the p50 of both versions.
+                    format: int32
+                    minimum: 0
+                    type: integer
+                  maxTTFTP95IncreasePercent:
+                    default: 100
+                    description: |-
+                      MaxTTFTP95IncreasePercent compares the canary's p95 with the p99 of stable,
+                      so that a few more cache misses do not fail a sample.
                     format: int32
                     minimum: 0
                     type: integer
@@ -283,6 +292,12 @@ spec:
                           type: integer
                         interval:
                           default: 30s
+                          type: string
+                        timeout:
+                          default: 1h
+                          description: |-
+                            Timeout rolls back when there were too few samples that count. It starts
+                            again when a hold restarts the step, and stops while the rollout is paused.
                           type: string
                       type: object
                     canaryReplicas:
@@ -492,7 +507,8 @@ spec:
                 description: |-
                   Rejected is the last rolled-back version. It is not retried until its
                   version label or the deploymentRef changes. The causes AckTimeout,
-                  RouterWarmUpFailed, StableWarmUpFailed and WarmUpTimeout reject nothing.
+                  InsufficientData, RouterWarmUpFailed, StableWarmUpFailed and WarmUpTimeout
+                  reject nothing.
                 properties:
                   deployment:
                     type: string
@@ -505,8 +521,8 @@ spec:
               rollbackCause:
                 description: |-
                   RollbackCause is why the last rollback happened: Aborted, AckTimeout,
-                  AnalysisFailed, CanaryMissing, ProgressTimeout, RouterWarmUpFailed,
-                  StableWarmUpFailed, Superseded, or WarmUpTimeout.
+                  AnalysisFailed, CanaryMissing, InsufficientData, ProgressTimeout,
+                  RouterWarmUpFailed, StableWarmUpFailed, Superseded, or WarmUpTimeout.
                 type: string
               routerInstances:
                 description: |-

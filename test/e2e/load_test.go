@@ -22,6 +22,11 @@ const (
 	sessions  = 24
 	tenants   = 40
 	thinkTime = 800 * time.Millisecond
+
+	loadSeed = 1
+	// newDocumentPercent of the requests miss the cache on either version.
+	newDocumentPercent = 5
+	firstNewDocument   = 100_000
 )
 
 type message struct {
@@ -40,6 +45,8 @@ type load struct {
 	active atomic.Int32
 	// documents is how many documents each tenant uses.
 	documents atomic.Int32
+	// newDocuments counts the documents that were sent only once.
+	newDocuments atomic.Int32
 
 	mutex     sync.Mutex
 	revisions map[string]int
@@ -55,12 +62,13 @@ func startLoad(t *testing.T, url, tenantHeader string, w workload) *load {
 	var running sync.WaitGroup
 	for session := range int32(sessions) {
 		running.Go(func() {
+			random := rand.New(rand.NewPCG(loadSeed, uint64(session)))
 			for ctx.Err() == nil {
 				if session >= l.active.Load() {
 					time.Sleep(thinkTime)
 					continue
 				}
-				l.chat(ctx)
+				l.chat(ctx, random)
 			}
 		})
 	}
@@ -71,18 +79,21 @@ func startLoad(t *testing.T, url, tenantHeader string, w workload) *load {
 	return l
 }
 
-func (l *load) chat(ctx context.Context) {
-	id := fmt.Sprintf("%016x", rand.Uint64())
-	number := rand.IntN(tenants)
+func (l *load) chat(ctx context.Context, random *rand.Rand) {
+	id := fmt.Sprintf("%016x", random.Uint64())
+	number := random.IntN(tenants)
 	tenant := fmt.Sprintf("%s%d", l.tenantPrefix, number)
 	// At four bytes per token, as the router estimates, it tracks as many
 	// documents per pod as the simulator caches.
-	documentID := number + tenants*rand.IntN(int(l.documents.Load()))
-	document := strings.Repeat(fmt.Sprintf("doc%d is on ", documentID), 400)
-	messages := []message{{"system", document}}
+	documentID := number + tenants*random.IntN(int(l.documents.Load()))
+	messages := []message{document(documentID)}
 	for turn := range l.turns {
 		messages = append(messages, message{"user", fmt.Sprintf("session %s question %d", id, turn)})
-		revision, err := l.ask(ctx, id, tenant, messages)
+		request := messages
+		if random.IntN(100) < newDocumentPercent {
+			request = []message{document(firstNewDocument + int(l.newDocuments.Add(1))), messages[len(messages)-1]}
+		}
+		revision, err := l.ask(ctx, id, tenant, request)
 		if ctx.Err() != nil {
 			return
 		}
@@ -91,9 +102,13 @@ func (l *load) chat(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(thinkTime/2 + rand.N(thinkTime)):
+		case <-time.After(thinkTime/2 + time.Duration(random.Int64N(int64(thinkTime)))):
 		}
 	}
+}
+
+func document(id int) message {
+	return message{"system", strings.Repeat(fmt.Sprintf("doc%d is on ", id), 400)}
 }
 
 func (l *load) ask(ctx context.Context, session, tenant string, messages []message) (revision string, err error) {

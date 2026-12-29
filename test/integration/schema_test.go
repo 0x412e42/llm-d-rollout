@@ -26,6 +26,12 @@ func TestSchemaFillsDefaults(t *testing.T) {
 	if percent := spec.Steps[1].WaitFor.MinHitRatePercent; percent == nil || *percent != 80 {
 		t.Errorf("waitFor.minHitRatePercent = %v, want 80", percent)
 	}
+	if timeout := spec.Steps[2].Analyze.Timeout; timeout.Hours() != 1 {
+		t.Errorf("analyze.timeout = %s, want 1h", timeout.Duration)
+	}
+	if percent := spec.Analysis.MaxTTFTP95IncreasePercent; percent == nil || *percent != 100 {
+		t.Errorf("maxTTFTP95IncreasePercent = %v, want 100", percent)
+	}
 	if spec.Analysis.MinRequests != 20 || spec.ProgressTimeout.Minutes() != 30 {
 		t.Errorf("minRequests = %d, progressTimeout = %s; want 20 and 30m", spec.Analysis.MinRequests, spec.ProgressTimeout.Duration)
 	}
@@ -36,7 +42,7 @@ func TestSchemaKeepsExplicitZeros(t *testing.T) {
 	namespace := testkube.NewNamespace(t, admin, "zeros")
 	canary := newCanary()
 	analysis := v1alpha1.Analysis{
-		MaxITLIncreasePercent: new(int32(0)), MaxTTFTIncreasePercent: new(int32(0)), MaxErrorRateIncreasePercent: new(int32(0)),
+		MaxITLIncreasePercent: new(int32(0)), MaxTTFTIncreasePercent: new(int32(0)), MaxTTFTP95IncreasePercent: new(int32(0)), MaxErrorRateIncreasePercent: new(int32(0)),
 		MaxOverflowPercent: new(int32(0)), MaxHitRateGapPoints: new(int32(0)), WarmUpTolerancePercent: new(int32(0)),
 	}
 	canary.Spec.Analysis = analysis

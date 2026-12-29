@@ -22,6 +22,7 @@ func toSpec(in v1alpha1.InferenceCanarySpec) rollout.Spec {
 		Limits: rollout.Limits{
 			ITLIncreasePercent:       int(ptr.Deref(in.Analysis.MaxITLIncreasePercent, 0)),
 			TTFTIncreasePercent:      int(ptr.Deref(in.Analysis.MaxTTFTIncreasePercent, 0)),
+			TTFTP95IncreasePercent:   int(ptr.Deref(in.Analysis.MaxTTFTP95IncreasePercent, 0)),
 			ErrorRateIncreasePercent: int(ptr.Deref(in.Analysis.MaxErrorRateIncreasePercent, 0)),
 			OverflowPercent:          int(ptr.Deref(in.Analysis.MaxOverflowPercent, 0)),
 			HitRateGapPoints:         int(ptr.Deref(in.Analysis.MaxHitRateGapPoints, 0)),
@@ -62,6 +63,7 @@ func toStep(in v1alpha1.Step) rollout.Step {
 			Interval:     in.Analyze.Interval.Duration,
 			Count:        int(in.Analyze.Count),
 			FailureLimit: int(ptr.Deref(in.Analyze.FailureLimit, 0)),
+			Timeout:      in.Analyze.Timeout.Duration,
 		}}
 	default:
 		return rollout.Step{}

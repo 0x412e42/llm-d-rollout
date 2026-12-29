@@ -20,7 +20,8 @@ const (
 	selectionMetric   = "llm_d_epp_disaggregatedset_revision_selection_total"
 	overflowMetric    = "llm_d_epp_disaggregatedset_revision_overflow_total"
 
-	latencyQuantile = 0.95
+	itlMetric  = "vllm:inter_token_latency_seconds"
+	ttftMetric = "vllm:time_to_first_token_seconds"
 )
 
 type API interface {
@@ -100,10 +101,16 @@ func (a Analysis) stats(ctx context.Context, subject rollout.Subject, window tim
 	if stats.HitRate, err = a.hitRate(ctx, subject, window, at); err != nil {
 		return rollout.Stats{}, err
 	}
-	if stats.ITL, err = a.quantile(ctx, "vllm:inter_token_latency_seconds", subject, window, at); err != nil {
+	if stats.ITL, err = a.quantile(ctx, itlMetric, 0.95, subject, window, at); err != nil {
 		return rollout.Stats{}, err
 	}
-	if stats.TTFT, err = a.quantile(ctx, "vllm:time_to_first_token_seconds", subject, window, at); err != nil {
+	if stats.TTFT, err = a.quantile(ctx, ttftMetric, 0.5, subject, window, at); err != nil {
+		return rollout.Stats{}, err
+	}
+	if stats.TTFTP95, err = a.quantile(ctx, ttftMetric, 0.95, subject, window, at); err != nil {
+		return rollout.Stats{}, err
+	}
+	if stats.TTFTP99, err = a.quantile(ctx, ttftMetric, 0.99, subject, window, at); err != nil {
 		return rollout.Stats{}, err
 	}
 	return stats, nil
@@ -150,9 +157,9 @@ func (a Analysis) engineIncrease(metric string, subject rollout.Subject, matcher
 	return fmt.Sprintf("sum(increase(%s{%s%s}[%s]))", metric, a.pods(subject), matchers, promDuration(window))
 }
 
-func (a Analysis) quantile(ctx context.Context, histogram string, subject rollout.Subject, window time.Duration, at time.Time) (*float64, error) {
+func (a Analysis) quantile(ctx context.Context, histogram string, quantile float64, subject rollout.Subject, window time.Duration, at time.Time) (*float64, error) {
 	query := fmt.Sprintf("histogram_quantile(%g, sum by (le) (rate(%s_bucket{%s}[%s])))",
-		latencyQuantile, histogram, a.pods(subject), promDuration(window))
+		quantile, histogram, a.pods(subject), promDuration(window))
 	samples, err := a.vector(ctx, query, at)
 	if err != nil {
 		return nil, err

@@ -105,6 +105,14 @@ the share is held with the same reason. If that lasts for the `timeout` of the p
 version. ITL, errors, and overflow fail a sample at any hit rate, and a sample within
 all limits passes at any hit rate.
 
+TTFT is judged by its p50, with the limit `analysis.maxTTFTIncreasePercent`, 20 by
+default. A cache miss can take ten times as long as a hit. If stable misses about 5% of
+its requests, p95 sits on the step between the two, and a tiny difference in hit rates
+moves it from one side to the other. So p95 is only a guardrail against a much slower
+tail, with the limit `analysis.maxTTFTP95IncreasePercent`, 100 by default. It is
+compared with the p99 of stable, because with p95 on both sides the step would still
+fail healthy canaries.
+
 How long the canary takes to warm up also depends on `revisionGating.affinity` of the
 screener, which the controller does not read. The finer the key, the more prefixes the canary has to
 cache. With a session key, sessions that share a long prompt go to both versions, so
@@ -121,11 +129,13 @@ config. The controller has no setting for it.
   first user message, which is as fine as a session.
 
 `status.rollbackCause`, also the reason of the `Progressing` condition, tells why
-a version was rolled back. Every cause rejects the version, except four:
+a version was rolled back. Every cause rejects the version, except five:
 
 - `AckTimeout`: an EPP replica did not report the share that was set within
   `progressTimeout`. Check that EPP reloads its config and that Prometheus scrapes
   every replica.
+- `InsufficientData`: `analyze` did not get enough samples that count within its
+  `timeout`, mostly because a version had fewer than `minRequests` per window.
 - `RouterWarmUpFailed`: the hit rates did not settle after EPP restarted, often
   because a version had fewer than `minRequests` per window.
 - `StableWarmUpFailed`: stable stayed cold, which says nothing about the canary.
@@ -172,12 +182,16 @@ controller is gone, and are removed the same way.
 | Errors | EPP selections minus vLLM completions | from the start |
 | Overflow | `revision_overflow_total` from the canary | from the start |
 | Canary without requests | `revision_selection_total` | from the start |
-| TTFT p95 | `vllm:time_to_first_token_seconds` | after `waitFor: Warm`, if the hit rate is close to stable |
+| TTFT p50 | `vllm:time_to_first_token_seconds` | after `waitFor: Warm`, if the hit rate is close to stable |
+| TTFT p95, with p99 of stable | `vllm:time_to_first_token_seconds` | after `waitFor: Warm`, if the hit rate is close to stable |
 
-A sample with fewer than `minRequests` per version does not count. The rollout
-holds its share until there is enough traffic, without a time limit. The first sample
-after that does not count either: requests that are still running would look like errors.
-The next one follows a full window later.
+A sample with fewer than `minRequests` per version does not count. The rollout holds its
+share until there is enough traffic, or until `analyze.timeout`, 1h by default, has
+passed since the step began. Then it rolls back with `InsufficientData`, which does not
+reject the version. The timeout starts again when a disruption of stable or a restart of
+EPP repeats the step, and `spec.paused` stops it. The first sample after low traffic
+does not count either: requests that are still running would look like errors. The next
+one follows a full window later.
 
 A sample fails if the canary got no requests at all, although its share of the traffic
 would be at least `minRequests`. Otherwise the observed share is only a diagnostic, in

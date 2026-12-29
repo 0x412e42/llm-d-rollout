@@ -57,7 +57,9 @@ func TestCompare(t *testing.T) {
 		{[]string{"prefix_cache_hits_total", `pod=~"v2-a"`}, 30},
 		{[]string{"prefix_cache_queries_total", `pod=~"v2-a"`}, 60},
 		{[]string{"inter_token_latency", "v2-a"}, 0.02},
-		{[]string{"time_to_first_token", "v2-a"}, math.NaN()},
+		{[]string{"histogram_quantile(0.5,", "time_to_first_token", "v2-a"}, 0.03},
+		{[]string{"histogram_quantile(0.95,", "time_to_first_token", "v2-a"}, 0.4},
+		{[]string{"histogram_quantile(0.99,", "time_to_first_token", "v2-a"}, math.NaN()},
 	})
 	got, err := a.Compare(context.Background(), stable, canary, time.Minute)
 	if err != nil {
@@ -75,7 +77,10 @@ func TestCompare(t *testing.T) {
 	if got.Canary.ITL == nil || *got.Canary.ITL != 0.02 {
 		t.Errorf("ITL = %v, want 0.02", got.Canary.ITL)
 	}
-	if got.Canary.TTFT != nil || got.Stable.ITL != nil {
+	if ttft, p95 := got.Canary.TTFT, got.Canary.TTFTP95; ttft == nil || *ttft != 0.03 || p95 == nil || *p95 != 0.4 {
+		t.Errorf("TTFT p50 = %v and p95 = %v, want 0.03 and 0.4", ttft, p95)
+	}
+	if got.Canary.TTFTP99 != nil || got.Stable.ITL != nil {
 		t.Error("a latency without observations must be nil")
 	}
 }
