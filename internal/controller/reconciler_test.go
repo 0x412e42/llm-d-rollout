@@ -167,10 +167,10 @@ func TestPausedReasonExplainsTheHold(t *testing.T) {
 		outcome rollout.Outcome
 		want    string
 	}{
-		"requested":        {rollout.Outcome{State: rollout.State{PausedAt: at, DisruptedAt: at, BelowStableHitRate: true}}, "Requested"},
-		"stable_disrupted": {rollout.Outcome{State: rollout.State{DisruptedAt: at, BelowStableHitRate: true}}, "StableDisrupted"},
-		"router_restarted": {rollout.Outcome{State: rollout.State{BelowStableHitRate: true, Inconclusive: 1}, RouterCold: true}, "RouterRestarted"},
-		"low_hit_rate":     {rollout.Outcome{State: rollout.State{BelowStableHitRate: true}}, "CanaryBelowStableHitRate"},
+		"requested":        {rollout.Outcome{State: rollout.State{PausedAt: at, DisruptedAt: at, BelowStableSince: at}}, "Requested"},
+		"stable_disrupted": {rollout.Outcome{State: rollout.State{DisruptedAt: at, BelowStableSince: at}}, "StableDisrupted"},
+		"router_restarted": {rollout.Outcome{State: rollout.State{BelowStableSince: at, Inconclusive: 1}, RouterCold: true}, "RouterRestarted"},
+		"low_hit_rate":     {rollout.Outcome{State: rollout.State{BelowStableSince: at}}, "CanaryBelowStableHitRate"},
 		"little_traffic":   {rollout.Outcome{State: rollout.State{Inconclusive: 1}}, "InsufficientData"},
 	}
 	for name, test := range tests {
@@ -220,7 +220,7 @@ func TestStatusRoundTripKeepsState(t *testing.T) {
 		LastSampleAt: at, Samples: 3, Failures: 2, Inconclusive: 1, ObservedShare: &share,
 		RollbackCause: rollout.CauseAborted, Reason: "r",
 		StableInstances: []rollout.Instance{{Name: "p", UID: "u", Restarts: 1}}, StableSince: at,
-		DisruptedAt: at, ColdPods: []string{"p"}, StableHitRatePercent: 60, BelowStableHitRate: true,
+		DisruptedAt: at, ColdPods: []string{"p"}, StableHitRatePercent: 60, BelowStableSince: at,
 		RouterInstances: []rollout.Instance{{Name: "r", UID: "v", Restarts: 2}}, RouterRestartedAt: at,
 		Protected: map[string]rollout.Protection{"a": {Deletion: true, TemplateChange: true}},
 	}

@@ -16,10 +16,11 @@ type Check string
 
 const (
 	// CheckHealth compares signals that do not depend on the KV cache: ITL,
-	// errors, overflow, and the gap between set and observed share.
+	// errors, overflow, and whether the canary gets requests at all.
 	CheckHealth Check = "Health"
-	// CheckLatency adds TTFT to CheckHealth and is valid only on a warm canary. It
-	// cannot pass while the canary's hit rate is too far below stable.
+	// CheckLatency adds TTFT to CheckHealth and is valid only on a warm canary.
+	// While the canary's hit rate is too far below stable, it ignores TTFT and
+	// cannot pass.
 	CheckLatency Check = "Latency"
 )
 

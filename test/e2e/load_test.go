@@ -34,6 +34,7 @@ type message struct {
 type load struct {
 	url          string
 	tenantHeader string
+	tenantPrefix string
 	turns        int
 	// active is how many of the sessions send requests.
 	active atomic.Int32
@@ -45,8 +46,9 @@ type load struct {
 	errors    map[string]int
 }
 
-func startLoad(t *testing.T, url, tenantHeader string, turns int) *load {
-	l := &load{url: url, tenantHeader: tenantHeader, turns: turns, revisions: map[string]int{}, errors: map[string]int{}}
+func startLoad(t *testing.T, url, tenantHeader string, w workload) *load {
+	l := &load{url: url, tenantHeader: tenantHeader, tenantPrefix: w.tenantPrefix, turns: w.turns,
+		revisions: map[string]int{}, errors: map[string]int{}}
 	l.active.Store(sessions)
 	l.documents.Store(1)
 	ctx, stop := context.WithCancel(context.Background())
@@ -72,9 +74,7 @@ func startLoad(t *testing.T, url, tenantHeader string, turns int) *load {
 func (l *load) chat(ctx context.Context) {
 	id := fmt.Sprintf("%016x", rand.Uint64())
 	number := rand.IntN(tenants)
-	// The router hashes the name to choose a version. These names give the canary
-	// 8 tenants at 20% and 20 at 50%; others can miss the share in every sample.
-	tenant := fmt.Sprintf("t%d", number)
+	tenant := fmt.Sprintf("%s%d", l.tenantPrefix, number)
 	// At four bytes per token, as the router estimates, it tracks as many
 	// documents per pod as the simulator caches.
 	documentID := number + tenants*rand.IntN(int(l.documents.Load()))

@@ -166,14 +166,16 @@ type WaitFor struct {
 	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:validation:Maximum=100
 	MinHitRatePercent *int32 `json:"minHitRatePercent,omitempty"`
-	// Timeout rolls back when the check has not become true.
+	// Timeout rolls back when the check has not become true. It also bounds how
+	// long the hit rate may stay below minHitRatePercent in a later analyze.
 	Timeout metav1.Duration `json:"timeout"`
 }
 
 type Analyze struct {
-	// Check Health compares ITL, errors, overflow, and the share gap. Check
-	// Latency adds TTFT and needs a waitFor after the last setWeight. It cannot
-	// pass while the canary's hit rate is below minHitRatePercent of that waitFor.
+	// Check Health compares ITL, errors, and overflow, and fails if the canary
+	// gets no requests. Check Latency adds TTFT and needs a waitFor after the last
+	// setWeight. While the canary's hit rate is below minHitRatePercent of that
+	// waitFor, it ignores TTFT and cannot pass.
 	// +kubebuilder:validation:Enum=Health;Latency
 	// +kubebuilder:default=Health
 	Check string `json:"check,omitempty"`
@@ -261,8 +263,9 @@ type InferenceCanaryStatus struct {
 	CurrentStep    int32  `json:"currentStep"`
 	StepsHash      string `json:"stepsHash,omitempty"`
 	AppliedPercent int32  `json:"appliedPercent"`
-	// ObservedShare is the canary's fraction of requests in the last sample,
-	// before overflow.
+	// ObservedShare is the canary's fraction of requests, before overflow, in the
+	// last sample with enough of them. It is a diagnostic: with affinity it
+	// depends on the keys and may stay away from appliedPercent.
 	ObservedShare string `json:"observedShare,omitempty"`
 	// UnlabeledPods counts pods in the screener scope that get no traffic
 	// because they belong to no active version yet.
@@ -284,9 +287,9 @@ type InferenceCanaryStatus struct {
 	ColdPods    []string     `json:"coldPods,omitempty"`
 	// StableHitRatePercent is the cache hit rate before DisruptedAt.
 	StableHitRatePercent int32 `json:"stableHitRatePercent,omitempty"`
-	// BelowStableHitRate is set while the canary's hit rate is below
-	// waitFor.minHitRatePercent.
-	BelowStableHitRate bool `json:"belowStableHitRate,omitempty"`
+	// BelowStableSince is when the canary's hit rate was first seen below
+	// minHitRatePercent of stable. It is unset once the rate is high enough.
+	BelowStableSince *metav1.Time `json:"belowStableSince,omitempty"`
 
 	// RouterInstances are the router pods that have been Ready. Any other one
 	// holds the current check.
