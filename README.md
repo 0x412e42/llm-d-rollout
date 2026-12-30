@@ -21,6 +21,9 @@ Alpha. Single-role pools with one EPP replica.
 - One Deployment per version. The version label is in the selector and in the
   pod template. The template carries `track: pending`; `track` is not in the
   selector. The controller refuses to start a rollout otherwise.
+- Model-server pods that finish running requests when they stop, for example with a
+  `preStop` sleep and a long enough `terminationGracePeriodSeconds`. Stable pods leave
+  while they serve traffic.
 
 ## Use
 
@@ -50,17 +53,71 @@ scope becomes stable; if there are several, the one whose pods carry
 | Phase | What happens |
 |---|---|
 | `Preparing` | The split pins canary, old, and pending to 0, and every EPP replica must report share 0 for the canary. |
-| `Progressing` | Steps run. `setWeight` finishes when every EPP replica reports the share it set. |
-| `ScalingUp` | The canary grows to `stableReplicas` at its last share. |
-| `Switching` | Canary pods become stable, then the previous pods become old. |
-| `Draining` | The previous version keeps running for `scaleDownDelay`, then scales to 0. |
-| `RollingBack` | The share goes to 0, then the canary scales to 0. If EPP does not confirm the share within 2 minutes, the canary scales to 0 anyway, with the event `RollbackNotAcknowledged`. |
+| `Progressing` | Steps run. `setWeight` finishes when the pods are Ready and every EPP replica reports the share they should have. |
+| `Promoting` | Canary pods replace the remaining stable pods. |
+| `Switching` | Canary pods become stable, then the canary share is removed. |
+| `RollingBack` | The share goes to 0, stable scales back to `stableReplicas`, and the canary scales to 0. See [Rollback](#rollback). |
 
 Each reconcile carries out the effects of the phase in `status`, then records at
 most one decision. The next reconcile acts on it, so a restart at any point
 repeats idempotent work and continues.
 
-Give the last step as many `canaryReplicas` as `stableReplicas`, followed by `waitFor`: pods added in `ScalingUp` are not warmed up.
+### Replicas and weight
+
+`stableReplicas` is the size of the pool, both versions together. The controller derives
+the pods of each version from `setWeight`, and never runs more than `stableReplicas` plus
+`replacement.maxSurge` pods, except during a rollback. For `stableReplicas: 10`:
+
+| `setWeight` | Canary | Stable | Canary share |
+|---|---|---|---|
+| 5 | 1 | 10 | 5%, fixed in `percent` |
+| 10 | 1 | 9 | 1/10 |
+| 15 | 2 | 8 | 2/10 |
+| 50 | 5 | 5 | 5/10 |
+| 100 | 10 | 0 | all |
+
+- Below the share of one pod, one canary pod runs with a fixed percent. Stable keeps all
+  its pods, or one less with `maxSurge: 0`.
+- From one whole pod on, the canary is not listed in `percent`, and EPP splits by Ready
+  pods. The canary pods are rounded up, but a weight below 100 leaves at least one stable
+  pod. `status.appliedPercent` shows the resulting share.
+- Between the two, the canary gets the percent that equals the share of its pod before it
+  is taken off the list, so the share does not jump. `status.trafficSplit` tells which of
+  the two is in use.
+
+Pods are replaced one at a time. With `maxSurge: 1`, the default, a stable pod leaves once
+the new canary pod is Ready and EPP counts it. With `maxSurge: 0` the stable pod leaves
+first, for clusters without a spare GPU: one pod less serves until the canary pod is Ready,
+and no analysis runs meanwhile. It needs at least 2 `stableReplicas`.
+
+Between two replacements, also within one `setWeight`, the rollout:
+
+1. waits until the hit rate of all canary pods together has reached a plateau. EPP may send
+   nothing to a cold pod while warm ones cope, so pods are not checked one by one. After
+   `replacement.warmUpTimeout`, 10m by default, it continues with the event
+   `ReplacementNotWarm`.
+2. runs `replacement.healthCheck`, an `analyze` with check `Health`. If it fails, the rollout
+   rolls back.
+
+TTFT is judged only where the steps have `analyze: Latency`. Promotion after the last step
+works the same way up to 100%, so the last step needs no particular weight.
+
+A new `stableReplicas` applies from the next `setWeight` or promotion.
+
+### Rollback
+
+1. The canary goes back into `percent` with 0, so stable gets all traffic at once, even if
+   it has few pods left. Those can be overloaded until the others are Ready. If stable has
+   no Ready pod, the canary keeps its traffic until there is one.
+2. Stable scales to `stableReplicas`.
+3. Once EPP confirms the share of 0, the canary scales to 0. This does not wait for
+   the new stable pods: they may need the GPUs of the canary, which no longer gets traffic.
+
+If EPP does not confirm within 2 minutes, it may still use the canary. The canary then gives
+up its pods one by one as stable pods become Ready, and the rest after `progressTimeout`,
+with the event `RollbackNotAcknowledged`. The rollback does not wait for a warm stable cache.
+
+### Holds and warm-up
 
 A cold stable cache makes the canary look better than it is. So the canary gets no pods
 or traffic until the hit rate of all stable pods together has reached a plateau. If
@@ -142,8 +199,8 @@ a version was rolled back. Every cause rejects the version, except five:
 - `WarmUpTimeout`: for `waitFor.timeout`, the canary's hit rate did not plateau or
   stayed below `minHitRatePercent`, or in a later `analyze: Latency` its TTFT was slow
   while its hit rate stayed beyond `maxHitRateGapPoints`.
-  Usually it cannot hold the working set at its share and replica count. Raise
-  `canaryReplicas` or lower `setWeight` before a retry.
+  Usually its pods cannot hold the working set at their share. Raise
+  `stableReplicas` or lower `setWeight` before a retry.
 
 To retry after one of these, set `deploymentRef` to the stable Deployment, wait for the
 phase `Stable`, and set it back.
@@ -269,8 +326,15 @@ not 0: the canary does not count as warm, and a slow TTFT is inconclusive.
 - `abort` has no effect after `Switching`. To go back, set `deploymentRef` to
   the previous Deployment.
 - Deleting the InferenceCanary leaves the split, labels, and replicas as they are.
-- An HPA on the canary or on the previous Deployment conflicts with scaling. An
-  HPA on stable holds the rollout each time it adds a pod, until stable is warm again.
+- An HPA on either Deployment conflicts with the controller, which sets the replicas of
+  both during a rollout. Remove it, or pause it, before a rollout.
+- Stable gets worse as its pods leave, because their prefixes move to the others. The later
+  a check runs in a rollout, the easier it is to pass.
+- With few stable pods left, stable may have fewer than `minRequests` per window. The check
+  between replacements then ends in `InsufficientData`.
+- The ReplicaSet chooses which stable pod leaves, which can be the warmest one.
+- The previous version has no pods left after a promotion. Going back to it is a new
+  rollout.
 - Stable counts as warm only after `minRequests` in each of three windows. With less
   traffic the canary gets no pods, and one in progress does not survive a stable pod that
   starts: the hold ends in a rollback.

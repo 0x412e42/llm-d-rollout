@@ -67,37 +67,34 @@ func read(t *testing.T, kube client.Client) *corev1.ConfigMap {
 	return configMap
 }
 
-func TestSetShareEditsOnlyTheSplit(t *testing.T) {
-	router, kube := newRouter(t, config)
-	if err := router.SetShare(context.Background(), 25); err != nil {
-		t.Fatal(err)
+func TestSplitEditsOnlyTheRolloutClasses(t *testing.T) {
+	tests := map[string]struct {
+		split func(*Router) error
+		want  string
+	}{
+		"whole_percent": {func(r *Router) error { return r.SetShare(context.Background(), 0.07) }, "            canary: 7\n            partner: 3\n"},
+		"fraction":      {func(r *Router) error { return r.SetShare(context.Background(), 1.0/3) }, "            canary: 33.333333\n            partner: 3\n"},
+		"by_pods":       {func(r *Router) error { return r.SplitByPods(context.Background()) }, "            partner: 3\n"},
 	}
-	want := strings.Replace(config, `            stable: 90
-            canary: 10
-            partner: 3
-`, `            canary: 25
-            partner: 3
-            old: 0
-            pending: 0
-`, 1)
-	if got := read(t, kube).Data["config.yaml"]; got != want {
-		t.Errorf("config:\n%s\nwant:\n%s", got, want)
-	}
-}
-
-func TestSetShareIsIdempotent(t *testing.T) {
-	router, kube := newRouter(t, config)
-	for range 2 {
-		if err := router.SetShare(context.Background(), 25); err != nil {
-			t.Fatal(err)
-		}
-	}
-	before := read(t, kube).ResourceVersion
-	if err := router.SetShare(context.Background(), 25); err != nil {
-		t.Fatal(err)
-	}
-	if after := read(t, kube).ResourceVersion; after != before {
-		t.Errorf("an unchanged share rewrote the ConfigMap")
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			router, kube := newRouter(t, config)
+			if err := test.split(router); err != nil {
+				t.Fatal(err)
+			}
+			head, _, _ := strings.Cut(config, "            stable: 90")
+			want := head + test.want + "            old: 0\n            pending: 0\n"
+			if got := read(t, kube).Data["config.yaml"]; got != want {
+				t.Errorf("config:\n%s\nwant:\n%s", got, want)
+			}
+			before := read(t, kube).ResourceVersion
+			if err := test.split(router); err != nil {
+				t.Fatal(err)
+			}
+			if after := read(t, kube).ResourceVersion; after != before {
+				t.Error("an unchanged split rewrote the ConfigMap")
+			}
+		})
 	}
 }
 
@@ -111,34 +108,35 @@ func TestSetShareCreatesAMissingSplit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if doc.setSplit("track", classes, 0) {
+	if doc.setSplit("track", classes, map[rollout.Class]float64{rollout.ClassCanary: 0, rollout.ClassOld: 0, rollout.ClassPending: 0}) {
 		t.Errorf("split = %+v", doc.screener.split)
 	}
 }
 
 func TestVerifyShare(t *testing.T) {
 	router, _ := newRouter(t, config)
-	if err := router.SetShare(context.Background(), 25); err != nil {
+	if err := router.SetShare(context.Background(), 0.25); err != nil {
 		t.Fatal(err)
 	}
 	tests := []struct {
 		name    string
 		gauges  gauges
 		version string
-		percent int
+		share   float64
 		want    bool
 	}{
-		{"matches", gauges{"epp-0": {"1": 0.75, "2": 0.25}}, "2", 25, true},
-		{"within_the_tolerance", gauges{"epp-0": {"1": 0.746, "2": 0.254}}, "2", 25, true},
-		{"old_share", gauges{"epp-0": {"1": 0.9, "2": 0.1}}, "2", 25, false},
-		{"one_replica_is_behind", gauges{"epp-0": {"1": 0.75, "2": 0.25}, "epp-1": {"1": 0.9, "2": 0.1}}, "2", 25, false},
+		{"matches", gauges{"epp-0": {"1": 0.75, "2": 0.25}}, "2", 0.25, true},
+		{"thirds", gauges{"epp-0": {"1": 2 * 33.333333 / 100, "2": 33.333333 / 100}}, "2", 1.0 / 3, true},
+		{"one_pod_less_of_a_hundred", gauges{"epp-0": {"1": 0.7475, "2": 0.2525}}, "2", 0.25, false},
+		{"old_share", gauges{"epp-0": {"1": 0.9, "2": 0.1}}, "2", 0.25, false},
+		{"one_replica_is_behind", gauges{"epp-0": {"1": 0.75, "2": 0.25}, "epp-1": {"1": 0.9, "2": 0.1}}, "2", 0.25, false},
 		{"version_without_ready_pods", gauges{"epp-0": {"1": 1}}, "2", 0, true},
 		{"no_metrics", gauges{}, "2", 0, false},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			router.Gauges = test.gauges
-			got, err := router.VerifyShare(context.Background(), test.version, test.percent)
+			got, err := router.VerifyShare(context.Background(), test.version, test.share)
 			if err != nil || got != test.want {
 				t.Errorf("VerifyShare() = %v, %v; want %v", got, err, test.want)
 			}

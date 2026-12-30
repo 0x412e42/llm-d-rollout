@@ -8,12 +8,14 @@ import (
 )
 
 type TrafficRouter interface {
-	// SetShare gives the canary class percent of traffic. The stable class
-	// gets the rest; the old and pending classes get none.
-	SetShare(ctx context.Context, percent int) error
-	// VerifyShare reports whether the router has loaded the last written
-	// split and gives version exactly percent of traffic.
-	VerifyShare(ctx context.Context, version string, percent int) (bool, error)
+	// SetShare gives the canary class a fixed share, from 0 to 1. The stable
+	// class gets the rest; the old and pending classes get none.
+	SetShare(ctx context.Context, share float64) error
+	// SplitByPods lets the canary and stable classes share traffic by their
+	// Ready pods; the old and pending classes get none.
+	SplitByPods(ctx context.Context) error
+	// VerifyShare reports whether every router replica gives version that share.
+	VerifyShare(ctx context.Context, version string, share float64) (bool, error)
 }
 
 type Metrics interface {
@@ -121,6 +123,10 @@ func (d Deployment) ready(class Class) int {
 		}
 	}
 	return count
+}
+
+func (d Deployment) runs(class Class, count int) bool {
+	return len(d.Pods) == count && d.ready(class) == count
 }
 
 func (d Deployment) revision() Revision {

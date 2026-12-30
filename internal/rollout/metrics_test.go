@@ -41,9 +41,9 @@ func TestWithoutHitRateNothingWaitsForAWarmCache(t *testing.T) {
 	r.pool.restart(&r.pool.deployments["v1"].Pods[0])
 	r.pool.restartRouter()
 	r.until(promoted)
-	// The start, the stable pod, the router, and two waitFor steps.
-	if n := countOf(r.events, "WarmUpSkipped"); n != 5 {
-		t.Errorf("WarmUpSkipped reported %d times, want 5; events %v", n, r.events)
+	// The start, the stable pod, the router, two replacements, and two waitFor steps.
+	if n := countOf(r.events, "WarmUpSkipped"); n != 7 {
+		t.Errorf("WarmUpSkipped reported %d times, want 7; events %v", n, r.events)
 	}
 	if slices.Contains(r.events, "CanaryWarm") || slices.Contains(r.events, "StableWarm") || slices.Contains(r.events, "RouterWarm") {
 		t.Errorf("events = %v, want no claim about a warm cache", r.events)

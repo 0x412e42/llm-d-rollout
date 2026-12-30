@@ -126,6 +126,6 @@ func (t *tick) averageHitRate(ctx context.Context, subject Subject) (*float64, e
 func (t *tick) endDisruption() {
 	t.state.DisruptedAt = time.Time{}
 	t.state.StableSince = t.now
-	t.enterStep(t.state.Step)
+	t.restartStep()
 	t.decideWarm("StableWarm", "the stable cache is warm, the rollout continues")
 }

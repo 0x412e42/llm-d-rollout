@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	dto "github.com/prometheus/client_model/go"
 	"github.com/prometheus/common/expfmt"
 	"github.com/prometheus/common/model"
 	"go.yaml.in/yaml/v3"
@@ -30,7 +31,7 @@ const routerConfigKey = "default-plugins.yaml"
 const (
 	ampleCache = "65536"
 	// tightCache holds 13 documents. The canary gets 8 at 20% and 20 at 50%, which
-	// two pods can share but one cannot hold.
+	// two of 4 pods can share but one of 2 cannot hold.
 	tightCache = "1024"
 )
 
@@ -38,6 +39,7 @@ const (
 const evenTenants = "t"
 
 type workload struct {
+	replicas    int32
 	canaryCache string
 	// turns per chat. Later turns hit the cache even if it is small.
 	turns int
@@ -58,13 +60,14 @@ func newPool(t *testing.T, namespace string, w workload) *pool {
 	p := &pool{Namespace: testkube.NewNamespace(t, kube, namespace)}
 	t.Cleanup(p.dumpOnFailure)
 
+	replicas := strconv.Itoa(int(w.replicas))
 	p.installController()
 	p.CreateFromFile("testdata/router.yaml", "e2e-namespace", namespace, "e2e/epp-image:placeholder", eppImage)
-	p.CreateFromFile("testdata/sim.yaml", "VERSION", "v1", "REPLICAS", "2", "CACHE_BLOCKS", ampleCache,
+	p.CreateFromFile("testdata/sim.yaml", "VERSION", "v1", "REPLICAS", replicas, "CACHE_BLOCKS", ampleCache,
 		"READY_DELAY", strconv.Itoa(int(w.stableReadyDelay.Seconds())))
 	p.CreateFromFile("testdata/sim.yaml", "VERSION", "v2", "REPLICAS", "0", "CACHE_BLOCKS", w.canaryCache, "READY_DELAY", "0")
 	p.CreateFromFile("testdata/stray.yaml")
-	p.CreateFromFile("testdata/canary.yaml")
+	p.CreateFromFile("testdata/canary.yaml", "REPLICAS", replicas)
 	for _, name := range []string{"sim-v1", "router-epp", testkube.Release} {
 		p.waitForDeployment(name)
 	}
@@ -235,20 +238,28 @@ func (p *pool) servedBy(version string) float64 {
 
 func (p *pool) requestsServed(pod string) float64 {
 	p.T.Helper()
-	content, err := get(p.proxyURL("pods", pod+":8000", "/metrics"))
-	if err != nil {
-		p.T.Fatal(err)
-	}
-	parser := expfmt.NewTextParser(model.UTF8Validation)
-	families, err := parser.TextToMetricFamilies(strings.NewReader(content))
+	metrics, err := p.scrape(pod+":8000", "vllm:request_success_total")
 	if err != nil {
 		p.T.Fatal(err)
 	}
 	var served float64
-	for _, metric := range families["vllm:request_success_total"].GetMetric() {
+	for _, metric := range metrics {
 		served += metric.GetCounter().GetValue()
 	}
 	return served
+}
+
+func (p *pool) scrape(podPort, family string) ([]*dto.Metric, error) {
+	content, err := get(p.proxyURL("pods", podPort, "/metrics"))
+	if err != nil {
+		return nil, err
+	}
+	parser := expfmt.NewTextParser(model.UTF8Validation)
+	families, err := parser.TextToMetricFamilies(strings.NewReader(content))
+	if err != nil {
+		return nil, err
+	}
+	return families[family].GetMetric(), nil
 }
 
 func (p *pool) dumpOnFailure() {

@@ -237,10 +237,56 @@ spec:
                     format: int32
                     minimum: 0
                     type: integer
-                  scaleDownDelay:
-                    default: 5m
-                    description: ScaleDownDelay keeps the replaced version running
-                      without traffic.
+                type: object
+              replacement:
+                default: {}
+                description: Replacement covers replacing stable pods by canary pods,
+                  one at a time.
+                properties:
+                  healthCheck:
+                    default:
+                      count: 3
+                      interval: 15s
+                    description: HealthCheck runs check Health between two replacements.
+                    properties:
+                      count:
+                        default: 5
+                        description: Count is the number of samples. Inconclusive
+                          samples do not count.
+                        format: int32
+                        minimum: 1
+                        type: integer
+                      failureLimit:
+                        default: 1
+                        description: FailureLimit is how many samples may fail.
+                        format: int32
+                        minimum: 0
+                        type: integer
+                      interval:
+                        default: 30s
+                        type: string
+                      timeout:
+                        default: 1h
+                        description: |-
+                          Timeout rolls back when there were too few samples that count. It starts
+                          again when a hold restarts the step, and stops while the rollout is paused.
+                        type: string
+                    type: object
+                  maxSurge:
+                    default: 1
+                    description: |-
+                      MaxSurge is how many pods may run above stableReplicas. With 1, a stable pod
+                      leaves once the new canary pod is Ready. With 0, it leaves first, and one pod
+                      less serves until the canary pod is Ready.
+                    format: int32
+                    maximum: 1
+                    minimum: 0
+                    type: integer
+                  warmUpTimeout:
+                    default: 10m
+                    description: |-
+                      WarmUpTimeout bounds the wait for a plateau of the canary's hit rate between
+                      two replacements. After it, the rollout continues with a warning.
                     type: string
                 type: object
               stableDisruption:
@@ -268,7 +314,9 @@ spec:
                     type: string
                 type: object
               stableReplicas:
-                description: StableReplicas is the size of a promoted version.
+                description: |-
+                  StableReplicas is the number of pods of both versions together. During a
+                  rollout, canary pods replace stable pods one at a time.
                 format: int32
                 minimum: 1
                 type: integer
@@ -312,12 +360,11 @@ spec:
                             again when a hold restarts the step, and stops while the rollout is paused.
                           type: string
                       type: object
-                    canaryReplicas:
-                      format: int32
-                      minimum: 0
-                      type: integer
                     setWeight:
-                      description: SetWeight is the canary's percent of traffic.
+                      description: |-
+                        SetWeight is the canary's percent of traffic. From one pod's share upwards,
+                        the canary gets that percent of stableReplicas, rounded up, and the share its
+                        pods have. Below, one canary pod gets exactly this percent.
                       format: int32
                       maximum: 100
                       minimum: 0
@@ -356,8 +403,6 @@ spec:
                   - message: exactly one of setWeight, waitFor, analyze is required
                     rule: '[has(self.setWeight), has(self.waitFor), has(self.analyze)].exists_one(s,
                       s)'
-                  - message: setWeight and canaryReplicas go together
-                    rule: has(self.setWeight) == has(self.canaryReplicas)
                 maxItems: 50
                 minItems: 1
                 type: array
@@ -378,6 +423,7 @@ spec:
               resume a rollout after a restart.
             properties:
               appliedPercent:
+                description: AppliedPercent is the canary's share that was set, rounded.
                 format: int32
                 type: integer
               belowStableSince:
@@ -395,6 +441,11 @@ spec:
                 - deployment
                 - version
                 type: object
+              canaryReplicas:
+                description: CanaryReplicas and StableReplicas are what the controller
+                  scales to.
+                format: int32
+                type: integer
               conditions:
                 items:
                   description: Condition contains details for one aspect of the current
@@ -535,6 +586,12 @@ spec:
                 - deployment
                 - version
                 type: object
+              replacement:
+                description: |-
+                  Replacement is Unchecked if no analysis has passed since the last change of
+                  the pods or the share, and WarmingUp or Checking while the check between two
+                  replacements runs.
+                type: string
               rollbackCause:
                 description: |-
                   RollbackCause is why the last rollback happened: Aborted, AckTimeout,
@@ -619,6 +676,9 @@ spec:
                   - uid
                   type: object
                 type: array
+              stableReplicas:
+                format: int32
+                type: integer
               stableSince:
                 description: |-
                   StableSince is when the stable pods last changed, or when a hold for a cold
@@ -630,8 +690,10 @@ spec:
                 type: string
               stepsHash:
                 type: string
-              switchedAt:
-                format: date-time
+              trafficSplit:
+                description: |-
+                  TrafficSplit is Percent while the canary has a fixed percent, Pods while the
+                  router splits by Ready pods, and Handover between the two.
                 type: string
               unlabeledPods:
                 description: |-

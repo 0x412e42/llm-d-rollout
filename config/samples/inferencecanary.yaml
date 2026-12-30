@@ -8,15 +8,14 @@ spec:
   versionLabel: revision
   canary:
     deploymentRef: {name: sim-v2}
-  stableReplicas: 2
+  stableReplicas: 4
   metrics: {profile: vllm}
   steps:
-    - {setWeight: 10, canaryReplicas: 1}
+    - {setWeight: 10}
     - analyze: {check: Health, interval: 30s, count: 3, failureLimit: 1}
     - waitFor: {check: Warm, interval: 15s, timeout: 15m}
     - analyze: {check: Latency, interval: 30s, count: 5, failureLimit: 1}
-    - {setWeight: 50, canaryReplicas: 2}
+    - {setWeight: 50}
     - waitFor: {check: Warm, interval: 15s, timeout: 15m}
     - analyze: {check: Latency, interval: 30s, count: 5, failureLimit: 1}
-  promotion:
-    scaleDownDelay: 5m
+  replacement: {maxSurge: 1}

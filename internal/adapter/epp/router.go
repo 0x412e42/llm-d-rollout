@@ -12,7 +12,9 @@ import (
 	"llm-d-rollout/internal/rollout"
 )
 
-const shareTolerance = 0.005
+// shareTolerance covers only rounding: a percent and a split by pods can differ by
+// less than one pod's share.
+const shareTolerance = 1e-6
 
 type Gauges interface {
 	// GatingShares returns the share per version for each Endpoint Picker pod.
@@ -39,12 +41,21 @@ func (r *Router) Screener(ctx context.Context) (Screener, error) {
 	return doc.screener, nil
 }
 
-func (r *Router) SetShare(ctx context.Context, percent int) error {
+func (r *Router) SetShare(ctx context.Context, share float64) error {
+	percent := math.Round(100*share*1e6) / 1e6
+	return r.setSplit(ctx, map[rollout.Class]float64{rollout.ClassCanary: percent, rollout.ClassOld: 0, rollout.ClassPending: 0})
+}
+
+func (r *Router) SplitByPods(ctx context.Context) error {
+	return r.setSplit(ctx, map[rollout.Class]float64{rollout.ClassOld: 0, rollout.ClassPending: 0})
+}
+
+func (r *Router) setSplit(ctx context.Context, percents map[rollout.Class]float64) error {
 	configMap, doc, err := r.load(ctx)
 	if err != nil {
 		return err
 	}
-	if !doc.setSplit(r.ClassLabel, r.ClassValues, percent) {
+	if !doc.setSplit(r.ClassLabel, r.ClassValues, percents) {
 		return nil
 	}
 	content, err := doc.render()
@@ -58,7 +69,7 @@ func (r *Router) SetShare(ctx context.Context, percent int) error {
 	return nil
 }
 
-func (r *Router) VerifyShare(ctx context.Context, version string, percent int) (bool, error) {
+func (r *Router) VerifyShare(ctx context.Context, version string, share float64) (bool, error) {
 	_, doc, err := r.load(ctx)
 	if err != nil {
 		return false, err
@@ -71,7 +82,7 @@ func (r *Router) VerifyShare(ctx context.Context, version string, percent int) (
 		return false, nil
 	}
 	for _, byVersion := range shares {
-		if math.Abs(byVersion[version]-float64(percent)/100) > shareTolerance {
+		if math.Abs(byVersion[version]-share) > shareTolerance {
 			return false, nil
 		}
 	}

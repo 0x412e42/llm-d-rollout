@@ -25,9 +25,10 @@ const (
 
 type Spec struct {
 	CanaryDeployment string
-	StableReplicas   int
-	Steps            []Step
-	ScaleDownDelay   time.Duration
+	// StableReplicas is the size of the pool, and of a promoted version.
+	StableReplicas int
+	Steps          []Step
+	Replacement    Replacement
 	// KeepHistory limits the retired Deployments kept; nil never deletes one.
 	KeepHistory     *int
 	ProgressTimeout time.Duration
@@ -49,14 +50,17 @@ type MetricsProfile struct {
 }
 
 type Step struct {
-	SetWeight *SetWeight
+	SetWeight *int
 	WarmUp    *WarmUp
 	Analyze   *Analyze
 }
 
-type SetWeight struct {
-	Percent        int
-	CanaryReplicas int
+// Replacement covers replacing stable pods by canary pods one at a time.
+type Replacement struct {
+	// MaxSurge is 0 or 1. With 0, the stable pod leaves first.
+	MaxSurge      int
+	WarmUpTimeout time.Duration
+	HealthCheck   Analyze
 }
 
 type WarmUp struct {
@@ -101,14 +105,14 @@ func (s Spec) Validate() error {
 	if s.DisruptionTimeout <= s.plateauTime() {
 		return fmt.Errorf("stableDisruption.timeout must exceed %s, the time needed to observe a plateau", s.plateauTime())
 	}
+	if err := s.validateReplacement(); err != nil {
+		return err
+	}
 	weight, weighted, warm := 0, false, false
 	for i, step := range s.Steps {
 		switch {
 		case step.SetWeight != nil:
-			if step.SetWeight.Percent > 0 && step.SetWeight.CanaryReplicas < 1 {
-				return fmt.Errorf("steps[%d]: canaryReplicas must be at least 1 when setWeight is above 0", i)
-			}
-			weight, weighted, warm = step.SetWeight.Percent, true, false
+			weight, weighted, warm = *step.SetWeight, true, false
 		case step.WarmUp != nil:
 			if !weighted || weight == 0 {
 				return fmt.Errorf("steps[%d]: waitFor needs an earlier setWeight above 0", i)
@@ -127,15 +131,35 @@ func (s Spec) Validate() error {
 			if step.Analyze.Check == CheckLatency && !warm {
 				return fmt.Errorf("steps[%d]: check %s needs a waitFor after the last setWeight, because TTFT depends on a warm cache", i, CheckLatency)
 			}
-			if step.Analyze.FailureLimit >= step.Analyze.Count {
-				return fmt.Errorf("steps[%d]: failureLimit must be below count", i)
-			}
-			if sampling := s.samplingTime(*step.Analyze); step.Analyze.Timeout <= sampling {
-				return fmt.Errorf("steps[%d]: analyze.timeout must exceed %s, the time its samples take", i, sampling)
+			if err := s.validateSampling(*step.Analyze); err != nil {
+				return fmt.Errorf("steps[%d]: analyze.%w", i, err)
 			}
 		default:
 			return fmt.Errorf("steps[%d]: one of setWeight, waitFor, analyze is required", i)
 		}
+	}
+	return nil
+}
+
+func (s Spec) validateReplacement() error {
+	if s.maxPods() < 2 {
+		return errors.New("replacement.maxSurge 0 needs stableReplicas of at least 2, or no pod is left to serve")
+	}
+	if s.Replacement.WarmUpTimeout <= s.plateauTime() {
+		return fmt.Errorf("replacement.warmUpTimeout must exceed %s, the time needed to observe a plateau", s.plateauTime())
+	}
+	if err := s.validateSampling(s.Replacement.HealthCheck); err != nil {
+		return fmt.Errorf("replacement.healthCheck.%w", err)
+	}
+	return nil
+}
+
+func (s Spec) validateSampling(check Analyze) error {
+	if check.FailureLimit >= check.Count {
+		return errors.New("failureLimit must be below count")
+	}
+	if sampling := s.samplingTime(check); check.Timeout <= sampling {
+		return fmt.Errorf("timeout must exceed %s, the time its samples take", sampling)
 	}
 	return nil
 }
@@ -169,7 +193,7 @@ func (s Spec) stepsHash() string {
 	for _, step := range s.Steps {
 		switch {
 		case step.SetWeight != nil:
-			fmt.Fprintf(hash, "weight%+v;", *step.SetWeight)
+			fmt.Fprintf(hash, "weight%d;", *step.SetWeight)
 		case step.WarmUp != nil:
 			fmt.Fprintf(hash, "warm%+v;", *step.WarmUp)
 		case step.Analyze != nil:

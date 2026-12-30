@@ -72,28 +72,33 @@ func pod(version, track string) *corev1.Pod {
 	}
 }
 
-func scalingUpCanary() *v1alpha1.InferenceCanary {
+func promotingCanary() *v1alpha1.InferenceCanary {
 	percent := int32(50)
-	replicas := int32(1)
 	return &v1alpha1.InferenceCanary{
 		ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: key.Name},
 		Spec: v1alpha1.InferenceCanarySpec{
-			EPP:              v1alpha1.EPPReference{ConfigMap: v1alpha1.ConfigMapKey{Name: "epp", Key: "config"}},
-			VersionLabel:     "revision",
-			Metrics:          v1alpha1.Metrics{Profile: "engine"},
-			ClassLabel:       v1alpha1.ClassLabel{Key: "track", Stable: "stable", Canary: "canary", Old: "old", Pending: "pending"},
-			Canary:           v1alpha1.CanaryReference{DeploymentRef: v1alpha1.DeploymentReference{Name: "v2"}},
-			StableReplicas:   1,
-			Steps:            []v1alpha1.Step{{SetWeight: &percent, CanaryReplicas: &replicas}},
-			Analysis:         v1alpha1.Analysis{Window: metav1.Duration{Duration: time.Minute}},
-			ProgressTimeout:  metav1.Duration{Duration: time.Hour},
+			EPP:             v1alpha1.EPPReference{ConfigMap: v1alpha1.ConfigMapKey{Name: "epp", Key: "config"}},
+			VersionLabel:    "revision",
+			Metrics:         v1alpha1.Metrics{Profile: "engine"},
+			ClassLabel:      v1alpha1.ClassLabel{Key: "track", Stable: "stable", Canary: "canary", Old: "old", Pending: "pending"},
+			Canary:          v1alpha1.CanaryReference{DeploymentRef: v1alpha1.DeploymentReference{Name: "v2"}},
+			StableReplicas:  1,
+			Steps:           []v1alpha1.Step{{SetWeight: &percent}},
+			Analysis:        v1alpha1.Analysis{Window: metav1.Duration{Duration: time.Minute}},
+			ProgressTimeout: metav1.Duration{Duration: time.Hour},
+			Replacement: v1alpha1.Replacement{
+				MaxSurge: new(int32(1)), WarmUpTimeout: metav1.Duration{Duration: time.Hour},
+				HealthCheck: v1alpha1.Sampling{Count: 1, Timeout: metav1.Duration{Duration: time.Hour}},
+			},
 			StableDisruption: v1alpha1.StableDisruption{Timeout: metav1.Duration{Duration: time.Hour}},
 		},
 		Status: v1alpha1.InferenceCanaryStatus{
-			Phase:           string(rollout.PhaseScalingUp),
+			Phase:           string(rollout.PhasePromoting),
 			Stable:          &v1alpha1.RevisionStatus{Deployment: "v1", Version: "1"},
 			Canary:          &v1alpha1.RevisionStatus{Deployment: "v2", Version: "2"},
-			AppliedPercent:  50,
+			AppliedPercent:  100,
+			TrafficSplit:    string(rollout.SplitPods),
+			CanaryReplicas:  1,
 			StableInstances: []v1alpha1.PodInstance{{Name: "v1-0"}},
 			StepStartedAt:   &metav1.Time{Time: time.Now()},
 		},
@@ -104,7 +109,7 @@ func scalingUpCanary() *v1alpha1.InferenceCanary {
 // between any two ticks of the promotion.
 func TestPromotionSurvivesRestarts(t *testing.T) {
 	ctx := context.Background()
-	kube := newClient(t, scalingUpCanary(), deployment("1", 1), deployment("2", 1), pod("1", "stable"), pod("2", "canary"),
+	kube := newClient(t, promotingCanary(), deployment("1", 0), deployment("2", 1), pod("2", "canary"),
 		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "epp"}, Data: map[string]string{"config": eppConfig}})
 	for range 6 {
 		reconciler := newReconciler(kube)
@@ -123,20 +128,17 @@ func TestPromotionSurvivesRestarts(t *testing.T) {
 	if track := get(t, kube, "v2-0", &corev1.Pod{}).Labels["track"]; track != "stable" {
 		t.Errorf("new pod track = %s, want stable", track)
 	}
-	if track := get(t, kube, "v1-0", &corev1.Pod{}).Labels["track"]; track != "old" {
-		t.Errorf("old pod track = %s, want old", track)
-	}
 }
 
 func TestMismatchedVersionLabelDegrades(t *testing.T) {
-	canary := scalingUpCanary()
+	canary := promotingCanary()
 	canary.Spec.VersionLabel = "other"
 	kube := newClient(t, canary, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "epp"}, Data: map[string]string{"config": eppConfig}})
 	if _, err := newReconciler(kube).Reconcile(context.Background(), ctrl.Request{NamespacedName: key}); err == nil {
 		t.Error("Reconcile() succeeded")
 	}
 	status := get(t, kube, key.Name, &v1alpha1.InferenceCanary{}).Status
-	if !meta.IsStatusConditionTrue(status.Conditions, conditionDegraded) || status.Phase != string(rollout.PhaseScalingUp) {
+	if !meta.IsStatusConditionTrue(status.Conditions, conditionDegraded) || status.Phase != string(rollout.PhasePromoting) {
 		t.Errorf("status = %+v, want Degraded with an unchanged phase", status)
 	}
 }
@@ -258,7 +260,8 @@ func TestStatusRoundTripKeepsState(t *testing.T) {
 		Phase: rollout.PhaseProgressing, Stable: &rollout.Revision{Deployment: "a", Version: "1"},
 		Canary: &rollout.Revision{Deployment: "b", Version: "2"}, Previous: &rollout.Revision{Deployment: "c", Version: "3"},
 		Rejected: &rollout.Revision{Deployment: "d", Version: "4"}, History: []rollout.Revision{{Deployment: "e", Version: "5"}},
-		Step: 1, StepsHash: "h", StepStartedAt: at, AppliedPercent: 10, AckedAt: at, WarmedAt: at, SwitchedAt: at, PausedAt: at,
+		Step: 1, StepsHash: "h", StepStartedAt: at, AppliedPercent: 10,
+		Split: rollout.SplitPods, CanaryReplicas: 1, StableReplicas: 9, Replacement: rollout.ReplacementChecking, AckedAt: at, WarmedAt: at, PausedAt: at,
 		LastSampleAt: at, Samples: 3, Failures: 2, Inconclusive: 1, ObservedShare: &share,
 		RollbackCause: rollout.CauseAborted, Reason: "r",
 		StableInstances: []rollout.Instance{{Name: "p", UID: "u", Restarts: 1}}, StableSince: at,
