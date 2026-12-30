@@ -2,10 +2,8 @@ package integration
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"math"
-	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
@@ -21,6 +19,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"llm-d-rollout/test/internal/testkube"
+	"llm-d-rollout/test/internal/testprom"
 )
 
 const eppConfig = `plugins:
@@ -41,6 +40,8 @@ type pool struct {
 	metrics *httptest.Server
 	// canaryITL holds the bits of the p95 inter-token latency of version 2.
 	canaryITL atomic.Uint64
+	// noFirstTokens drops the TTFT of both versions.
+	noFirstTokens atomic.Bool
 }
 
 func newPool(t *testing.T, namespace string) *pool {
@@ -51,7 +52,7 @@ func newPool(t *testing.T, namespace string) *pool {
 	p.Create(newDeployment("1", 2))
 	p.Create(newDeployment("2", 0))
 
-	p.metrics = httptest.NewServer(http.HandlerFunc(p.query))
+	p.metrics = testprom.NewServer(p.answer)
 	ctx, stop := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
@@ -193,18 +194,6 @@ func (p *pool) percent(ctx context.Context) (map[string]float64, error) {
 	return config.Plugins[0].Parameters.RevisionGating.TrafficSplit.Percent, nil
 }
 
-func (p *pool) query(response http.ResponseWriter, request *http.Request) {
-	result, err := p.answer(request.Context(), request.FormValue("query"))
-	if err != nil {
-		http.Error(response, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	response.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(response).Encode(map[string]any{
-		"status": "success", "data": map[string]any{"resultType": "vector", "result": result},
-	})
-}
-
 func (p *pool) answer(ctx context.Context, query string) (model.Vector, error) {
 	shares, err := p.shares(ctx)
 	if err != nil {
@@ -225,23 +214,23 @@ func (p *pool) answer(ctx context.Context, query string) (model.Vector, error) {
 			})
 		}
 		return result, nil
-	case has("revision_selection_total"), has("request_success_total"), has("prefix_cache_queries_total"):
-		return value(requests), nil
+	case has("time_to_first_token") && p.noFirstTokens.Load():
+		return model.Vector{}, nil
+	case has("finished_reason"):
+		return testprom.Number(0), nil
+	case has("revision_selection_total"), has("request_success_total"):
+		return testprom.Number(requests), nil
 	case has("prefix_cache_hits_total"):
-		return value(0.9 * requests), nil
+		return testprom.Number(0.9), nil
 	case has("inter_token_latency") && canary:
-		return value(math.Float64frombits(p.canaryITL.Load())), nil
+		return testprom.Number(math.Float64frombits(p.canaryITL.Load())), nil
 	case has("inter_token_latency"):
-		return value(0.01), nil
+		return testprom.Number(0.01), nil
 	case has("time_to_first_token"):
-		return value(0.05), nil
+		return testprom.Number(0.05), nil
 	case has("revision_overflow_total"):
 		return model.Vector{}, nil
 	default:
 		return nil, fmt.Errorf("unexpected query %s", query)
 	}
-}
-
-func value(number float64) model.Vector {
-	return model.Vector{{Metric: model.Metric{"pod": "epp"}, Value: model.SampleValue(number), Timestamp: model.Now()}}
 }

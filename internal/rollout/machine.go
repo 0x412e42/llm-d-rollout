@@ -27,7 +27,11 @@ type Machine struct {
 // safe to call Tick again with the same state.
 func (m Machine) Tick(ctx context.Context, spec Spec, state State) (Outcome, error) {
 	if err := spec.Validate(); err != nil && !spec.Abort && state.Phase.needsValidSpec() {
-		return Outcome{State: state, Blocked: true, Message: err.Error(), RequeueAfter: idleInterval}, nil
+		outcome := Outcome{State: state, Blocked: true, Message: err.Error(), RequeueAfter: idleInterval}
+		if err := spec.Profile.validate(); err != nil {
+			outcome.MetricsCheck = &MetricsCheck{Problem: err.Error()}
+		}
+		return outcome, nil
 	}
 	snapshot, err := m.Workload.Snapshot(ctx)
 	if err != nil {
@@ -259,9 +263,19 @@ func (t *tick) idle(ctx context.Context) error {
 	case t.spec.Abort:
 		t.out.Message = "abort is set; clear it to start the rollout"
 	default:
-		t.start(stable, canary.revision())
+		t.startWithMetrics(ctx, stable, canary.revision())
 	}
 	return nil
+}
+
+func (t *tick) startWithMetrics(ctx context.Context, stable Deployment, canary Revision) {
+	if err := t.Metrics.Check(ctx, stable.subject(), t.spec.Window); err != nil {
+		t.out.MetricsCheck = &MetricsCheck{Problem: err.Error()}
+		t.out.Message = "the rollout waits for metrics: " + err.Error()
+		return
+	}
+	t.out.MetricsCheck = &MetricsCheck{}
+	t.start(stable, canary)
 }
 
 func (t *tick) start(stable Deployment, canary Revision) {

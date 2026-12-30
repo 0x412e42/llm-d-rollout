@@ -112,9 +112,9 @@ type State struct {
 	// DisruptedAt is when the current hold for cold stable pods began. Every
 	// rollout starts with one.
 	DisruptedAt time.Time
-	// StableHitRatePercent is the cache hit rate before DisruptedAt, or 0 if
-	// there was too little traffic to tell.
-	StableHitRatePercent int
+	// StableHitRate is the cache hit rate before DisruptedAt, or nil if there was
+	// too little data to tell.
+	StableHitRate *float64
 	// BelowStableSince is when the current hold for a low canary hit rate began.
 	BelowStableSince time.Time
 
@@ -138,6 +138,10 @@ type Event struct {
 	Message string
 }
 
+type MetricsCheck struct {
+	Problem string
+}
+
 type Outcome struct {
 	State         State
 	Events        []Event
@@ -145,6 +149,8 @@ type Outcome struct {
 	Blocked       bool
 	UnlabeledPods int
 	// RouterCold is set while the current check waits after a router restart.
-	RouterCold   bool
+	RouterCold bool
+	// MetricsCheck is nil unless this tick checked the signals.
+	MetricsCheck *MetricsCheck
 	RequeueAfter time.Duration
 }

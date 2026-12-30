@@ -17,6 +17,9 @@ type TrafficRouter interface {
 }
 
 type Metrics interface {
+	// Check reads every signal once. The error names the signals that fail or
+	// have no data.
+	Check(ctx context.Context, subject Subject, window time.Duration) error
 	Compare(ctx context.Context, stable, canary Subject, window time.Duration) (Comparison, error)
 	// Warm returns the cache hit rate over consecutive windows, oldest first.
 	Warm(ctx context.Context, subject Subject, window time.Duration, windows int) ([]CacheSample, error)
@@ -51,11 +54,11 @@ type Comparison struct {
 	OverflowRate float64
 }
 
-// Stats holds nil latencies when the window has no observations.
+// Stats holds nil for a hit rate or latency without observations.
 type Stats struct {
 	Requests  float64
 	ErrorRate float64
-	HitRate   float64
+	HitRate   *float64
 	ITL       *float64
 	// TTFT is the p50.
 	TTFT    *float64
@@ -63,9 +66,10 @@ type Stats struct {
 	TTFTP99 *float64
 }
 
+// CacheSample holds a nil HitRate when the window has no observations.
 type CacheSample struct {
 	Requests float64
-	HitRate  float64
+	HitRate  *float64
 }
 
 type Class string

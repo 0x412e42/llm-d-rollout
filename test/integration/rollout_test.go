@@ -1,10 +1,12 @@
 package integration
 
 import (
+	"strings"
 	"testing"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -74,6 +76,28 @@ func TestSlowCanaryIsRolledBack(t *testing.T) {
 	p.WaitForPhase(time.Minute, "RolledBack")
 	p.AssertReplicas(map[string]int32{"v1": 2, "v2": 0})
 	p.WaitForEvent("AnalysisFailed")
+}
+
+func TestRolloutWaitsForEverySignal(t *testing.T) {
+	t.Parallel()
+	p := newPool(t, "signals")
+	p.noFirstTokens.Store(true)
+	startController(t, p)
+	startRollout(p, newCanary())
+
+	p.WaitForStatus(20*time.Second, func(s v1alpha1.InferenceCanaryStatus) bool {
+		ready := meta.FindStatusCondition(s.Conditions, "MetricsReady")
+		return ready != nil && ready.Status == metav1.ConditionFalse && strings.Contains(ready.Message, "ttftP50")
+	})
+	if phase := p.Status().Phase; phase != "Stable" {
+		t.Errorf("phase = %s, want Stable", phase)
+	}
+	p.AssertReplicas(map[string]int32{"v1": 2, "v2": 0})
+
+	p.noFirstTokens.Store(false)
+	p.WaitForStatus(time.Minute, func(s v1alpha1.InferenceCanaryStatus) bool {
+		return s.Phase == "Progressing" && meta.IsStatusConditionTrue(s.Conditions, "MetricsReady") && s.HitRateGates == "On"
+	})
 }
 
 func TestReplacedStablePodHoldsTheRollout(t *testing.T) {

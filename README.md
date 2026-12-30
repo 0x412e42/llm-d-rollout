@@ -16,7 +16,8 @@ Alpha. Single-role pools with one EPP replica.
   screener that has one entry in `requiredRoles`.
 - An EPP that treats pods of one revision with different classes as separate
   groups. Without it, promotion misroutes traffic while pods are relabeled.
-- Prometheus that scrapes EPP and the vLLM pods with `namespace` and `pod` labels.
+- Prometheus that scrapes EPP and the model-server pods with `namespace` and `pod`
+  labels. Profiles for vLLM and SGLang are included, see [Metrics profiles](#metrics-profiles).
 - One Deployment per version. The version label is in the selector and in the
   pod template. The template carries `track: pending`; `track` is not in the
   selector. The controller refuses to start a rollout otherwise.
@@ -178,12 +179,12 @@ controller is gone, and are removed the same way.
 
 | Signal | Source | Compared |
 |---|---|---|
-| ITL p95 | `vllm:inter_token_latency_seconds` | from the start |
-| Errors | EPP selections minus vLLM completions | from the start |
+| ITL p95 | profile: `itlP95` | from the start |
+| Errors | `revision_selection_total` minus the requests that succeeded, from the profile: `requests`, `errorRate` | from the start |
 | Overflow | `revision_overflow_total` from the canary | from the start |
 | Canary without requests | `revision_selection_total` | from the start |
-| TTFT p50 | `vllm:time_to_first_token_seconds` | after `waitFor: Warm`, if the hit rate is close to stable |
-| TTFT p95, with p99 of stable | `vllm:time_to_first_token_seconds` | after `waitFor: Warm`, if the hit rate is close to stable |
+| TTFT p50 | profile: `ttftP50` | after `waitFor: Warm`, if the hit rate is close to stable |
+| TTFT p95, with p99 of stable | profile: `ttftP95`, `ttftP99` | after `waitFor: Warm`, if the hit rate is close to stable |
 
 A sample with fewer than `minRequests` per version does not count. The rollout holds its
 share until there is enough traffic, or until `analyze.timeout`, 1h by default, has
@@ -201,8 +202,45 @@ applies the share that was set is checked by `setWeight`. If the observed share 
 by more than half of the smaller of the two shares, for example below 10% or above 30%
 at `setWeight: 20`, the event `ShareDeviates` reports it once per `setWeight`.
 
+### Metrics profiles
+
+A profile has one PromQL query for each signal of the model server. `spec.metrics.profile`
+selects it: `vllm`, the default, `sglang`, or a name of your own. Profiles are in
+`metricsProfiles` of the chart values, which also describe the variables of a query.
+Helm merges values, so you can override a single signal. For example, `hitRate` of
+`sglang` averages a gauge that holds the hit rate of the last prefill batch, and SGLang
+versions that reset it while decoding report it too low. Token counters avoid both:
+
+```yaml
+metricsProfiles:
+  sglang:
+    hitRate: >-
+      (sum(increase(sglang:cached_tokens_total{namespace="{{.Namespace}}",pod=~"{{.Pods}}"}[{{.Window}}])) or vector(0))
+      / sum(increase(sglang:prompt_tokens_total{namespace="{{.Namespace}}",pod=~"{{.Pods}}"}[{{.Window}}]))
+```
+
+A change of the profiles restarts the controller, which refuses to start with an invalid
+one.
+
+Before a rollout starts, the controller runs every query on the pods of stable. If one
+fails or has no data, the rollout does not start, and the condition `MetricsReady` is
+`False` and names the signal. The check repeats every 30 seconds. A stable version
+without traffic has no latencies, so its rollout waits as well.
+
+`hitRate` is optional. If a profile sets it to `null`, `status.hitRateGates` is `Off`:
+
+- `waitFor` finishes at once, and the holds for a cold stable or a restarted EPP do not
+  wait for a warm cache. The event `WarmUpSkipped` reports each of them.
+- A slow TTFT always fails a sample of `analyze: Latency`, even if the canary is only
+  cold. If the model server caches prefixes, use `analyze: Health` only.
+
+If the profile has a hit rate but a window has no data for it, the hit rate is unknown,
+not 0: the canary does not count as warm, and a slow TTFT is inconclusive.
+
 ## Limits
 
+- Both versions are read with the same profile, so a rollout cannot replace one model
+  server with another.
 - The error rate is an estimate, because no metric reports errors per revision.
   A noise margin of `2 * sqrt(1/stable + 1/canary)` requests is added to
   `maxErrorRateIncreasePercent`: 15 points at 700 and 230 requests, 4 points at
@@ -223,7 +261,7 @@ at `setWeight: 20`, the event `ShareDeviates` reports it once per `setWeight`.
 - An HPA on the canary or on the previous Deployment conflicts with scaling. An
   HPA on stable holds the rollout each time it adds a pod, until stable is warm again.
 - Stable counts as warm only after `minRequests` in each of three windows. With less
-  traffic no rollout starts, and one in progress does not survive a stable pod that
+  traffic the canary gets no pods, and one in progress does not survive a stable pod that
   starts: the hold ends in a rollback.
 - If stable had fewer than `minRequests` in the three windows before a disruption, there
   is no hit rate to compare with. A plateau is then enough.
@@ -246,10 +284,14 @@ make e2e-router # render test/e2e/testdata/router.yaml from the llm-d-router cha
 ```
 
 - Unit tests sit next to the code and cover analysis and the state machine.
+- `test/profiles` compares the queries of both profiles with golden files and reads them
+  from a fake Prometheus. After a change of a profile, run
+  `go test ./test/profiles -update`.
 - `test/integration` runs the controller binary with the chart's RBAC against a real
   API server; pods and Prometheus are simulated. It needs no Docker. The first
   run downloads the API server and etcd.
 - `test/e2e` needs only Go and Docker. It starts k3s in a container and removes
   it afterwards. Images missing from the local Docker are pulled. `EPP_IMAGE` is
   required: an Endpoint Picker that meets the requirements above, built for the
-  machine's architecture.
+  machine's architecture. The simulator emits only vLLM metrics, so e2e does not
+  cover the `sglang` profile.

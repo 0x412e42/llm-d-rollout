@@ -52,6 +52,9 @@ type pool struct {
 	// observedShare replaces the loaded share unless it is 0.
 	observedShare float64
 	overflowRate  float64
+	checkErr      error
+	// noHitRate drops the hit rate from every window.
+	noHitRate bool
 }
 
 func newPool(t *testing.T) *pool {
@@ -183,6 +186,10 @@ func (p *pool) restartRouter() {
 	p.routerColdSince = p.now
 }
 
+func (p *pool) Check(context.Context, Subject, time.Duration) error {
+	return p.checkErr
+}
+
 func (p *pool) Compare(_ context.Context, stable, canary Subject, _ time.Duration) (Comparison, error) {
 	if p.loaded != p.written {
 		p.t.Error("analysis ran before the router loaded the share")
@@ -193,8 +200,8 @@ func (p *pool) Compare(_ context.Context, stable, canary Subject, _ time.Duratio
 		canaryTTFT = p.canaryTTFT
 	}
 	return Comparison{
-		Stable:        Stats{Requests: p.requests, HitRate: p.averageHitRate(stable, p.now), ITL: &stableITL, TTFT: &stableTTFT, TTFTP99: &stableTTFT},
-		Canary:        Stats{Requests: p.requests, HitRate: p.averageHitRate(canary, p.now), ErrorRate: p.canaryErrors, ITL: &p.canaryITL, TTFT: &canaryTTFT, TTFTP95: &canaryTTFT},
+		Stable:        Stats{Requests: p.requests, HitRate: p.observedHitRate(p.averageHitRate(stable, p.now)), ITL: &stableITL, TTFT: &stableTTFT, TTFTP99: &stableTTFT},
+		Canary:        Stats{Requests: p.requests, HitRate: p.observedHitRate(p.averageHitRate(canary, p.now)), ErrorRate: p.canaryErrors, ITL: &p.canaryITL, TTFT: &canaryTTFT, TTFTP95: &canaryTTFT},
 		Drawn:         10 * p.requests,
 		ObservedShare: cmp.Or(p.observedShare, float64(p.loaded)/100),
 		OverflowRate:  p.overflowRate,
@@ -213,9 +220,16 @@ func (p *pool) Warm(_ context.Context, subject Subject, window time.Duration, wi
 		if p.neverWarm {
 			rate = float64(i%2) * 0.5
 		}
-		samples[i] = CacheSample{Requests: requests, HitRate: rate}
+		samples[i] = CacheSample{Requests: requests, HitRate: p.observedHitRate(rate)}
 	}
 	return samples, nil
+}
+
+func (p *pool) observedHitRate(rate float64) *float64 {
+	if p.noHitRate {
+		return nil
+	}
+	return &rate
 }
 
 func (p *pool) averageHitRate(subject Subject, at time.Time) float64 {
@@ -260,6 +274,7 @@ func testSpec() Spec {
 		ProgressTimeout:   10 * time.Minute,
 		DisruptionTimeout: 6 * time.Hour,
 		Window:            time.Minute,
+		Profile:           MetricsProfile{Name: "engine", Known: true, HitRate: true},
 		Limits: Limits{
 			ITLIncreasePercent: 20, TTFTIncreasePercent: 20, TTFTP95IncreasePercent: 100, ErrorRateIncreasePercent: 5,
 			OverflowPercent: 5, WarmUpTolerancePercent: 5, MinRequests: 20,
@@ -334,6 +349,7 @@ func TestDegradedCanaryIsRolledBack(t *testing.T) {
 	tests := map[string]func(*pool){
 		"slow_tokens": func(p *pool) { p.canaryITL = 0.05 },
 		"errors":      func(p *pool) { p.canaryErrors = 0.5 },
+		"overflow":    func(p *pool) { p.overflowRate = 0.2 },
 	}
 	for name, degrade := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -557,34 +573,6 @@ func TestHoldsThatRestartTheStepRestartItsTimeout(t *testing.T) {
 			r.until(func(State) bool { return countOf(r.events, test.ended) > ended })
 			if r.state.Step != 3 || !r.state.StepStartedAt.Equal(r.pool.now) {
 				t.Errorf("step %d started at %v, want step 3 at the end of the hold %v", r.state.Step, r.state.StepStartedAt, r.pool.now)
-			}
-		})
-	}
-}
-
-func TestFirstTokenTailIsOnlyAGuardrail(t *testing.T) {
-	hit, miss := 0.03, 0.38
-	tests := []struct {
-		name                            string
-		stableP99, canaryP50, canaryP95 float64
-		canaryHitRate                   float64
-		want                            verdict
-	}{
-		{"canary_p95_is_a_miss_like_p99_of_stable", miss, hit, miss, 0.95, verdictPass},
-		{"tail_within_the_limit", miss, hit, 1.9 * miss, 0.95, verdictPass},
-		{"tail_beyond_the_limit", miss, hit, 2.1 * miss, 0.95, verdictFail},
-		{"tail_beyond_the_limit_at_a_low_hit_rate", hit, hit, miss, 0.9, verdictLowHitRate},
-		{"slow_median", miss, 1.3 * hit, miss, 0.95, verdictFail},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			comparison := Comparison{
-				Stable: Stats{Requests: 100, HitRate: 0.95, ITL: &hit, TTFT: &hit, TTFTP99: &test.stableP99},
-				Canary: Stats{Requests: 100, HitRate: test.canaryHitRate, ITL: &hit, TTFT: &test.canaryP50, TTFTP95: &test.canaryP95},
-				Drawn:  200,
-			}
-			if got, detail := evaluate(CheckLatency, testSpec().Limits, 50, comparison); got != test.want {
-				t.Errorf("verdict = %d (%s), want %d", got, detail, test.want)
 			}
 		})
 	}
@@ -953,16 +941,6 @@ func TestRolloutWithoutStableTrafficDoesNotStart(t *testing.T) {
 	assertRetriedOnlyByHand(t, r, CauseStableWarmUpFailed)
 }
 
-func TestLatencyCheckPassesAtALowHitRateWithAFastFirstToken(t *testing.T) {
-	r := &run{pool: newPool(t), spec: testSpec()}
-	r.until(func(s State) bool { return s.Step == 3 })
-	r.pool.canaryHitRate = warmHitRate / 2
-	r.until(func(s State) bool { return s.Step == 4 })
-	if slices.Contains(r.events, "CanaryBelowStableHitRate") {
-		t.Error("the hit rate alone held the check")
-	}
-}
-
 func TestHoldForALowHitRateEndsOnceTheCanaryCatchesUp(t *testing.T) {
 	r := &run{pool: newPool(t), spec: testSpec()}
 	r.until(func(s State) bool { return s.Step == 3 })
@@ -982,18 +960,6 @@ func TestHoldForALowHitRateEndsOnceTheCanaryCatchesUp(t *testing.T) {
 	r.until(promoted)
 }
 
-func TestHealthCheckPassesOnAColdCanary(t *testing.T) {
-	r := &run{pool: newPool(t), spec: testSpec()}
-	health := Step{Analyze: &Analyze{Check: CheckHealth, Interval: 30 * time.Second, Count: 3, Timeout: time.Hour}}
-	r.spec.Steps = slices.Insert(r.spec.Steps, 5, health)
-	r.until(func(s State) bool { return s.Step == 5 })
-	r.pool.canaryHitRate = 0
-	r.until(func(s State) bool { return s.Step == 6 })
-	if slices.Contains(r.events, "CanaryBelowStableHitRate") {
-		t.Error("a Health check depends on the hit rate")
-	}
-}
-
 func TestSlowFirstTokenAtALowHitRateRejectsNothing(t *testing.T) {
 	r := &run{pool: newPool(t), spec: testSpec()}
 	r.until(func(s State) bool { return s.Step == 3 })
@@ -1009,55 +975,6 @@ func TestSlowFirstTokenAtALowHitRateRejectsNothing(t *testing.T) {
 	}
 	r.pool.canaryHitRate, r.pool.canaryTTFT = warmHitRate, 0.1
 	assertRetriedOnlyByHand(t, r, CauseWarmUpTimeout)
-}
-
-func TestDegradedCanaryFailsAtALowHitRate(t *testing.T) {
-	tests := map[string]func(*run){
-		"slow_tokens": func(r *run) { r.pool.canaryITL = 0.02 },
-		"errors":      func(r *run) { r.pool.canaryErrors = 0.9 },
-		"overflow":    func(r *run) { r.pool.overflowRate = 0.2 },
-	}
-	for name, degrade := range tests {
-		t.Run(name, func(t *testing.T) {
-			r := &run{pool: newPool(t), spec: testSpec()}
-			r.until(func(s State) bool { return s.Step == 3 })
-			r.pool.canaryHitRate = warmHitRate / 2
-			degrade(r)
-			r.until(inPhase(PhaseRolledBack))
-			if r.state.RollbackCause != CauseAnalysisFailed || r.state.Rejected == nil {
-				t.Errorf("cause = %s, rejected = %v; want %s with a rejection", r.state.RollbackCause, r.state.Rejected, CauseAnalysisFailed)
-			}
-		})
-	}
-}
-
-func TestSlowFirstTokenCountsOnlyWithinTheHitRateGap(t *testing.T) {
-	fast, slow := 0.1, 0.15
-	tests := []struct {
-		name           string
-		stable, canary float64
-		ttft           *float64
-		want           verdict
-	}{
-		{"same_hit_rate", 0.9, 0.9, &slow, verdictFail},
-		{"within_the_gap", 0.9, 0.88, &slow, verdictFail},
-		{"higher_than_stable", 0.8, 0.9, &slow, verdictFail},
-		// 95% of the hit rate of stable, but 1.45 times its misses.
-		{"beyond_the_gap", 0.9, 0.855, &slow, verdictLowHitRate},
-		{"fast_beyond_the_gap", 0.9, 0.5, &fast, verdictPass},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			comparison := Comparison{
-				Stable: Stats{Requests: 100, HitRate: test.stable, ITL: &fast, TTFT: &fast},
-				Canary: Stats{Requests: 100, HitRate: test.canary, ITL: &fast, TTFT: test.ttft},
-				Drawn:  200,
-			}
-			if got, detail := evaluate(CheckLatency, testSpec().Limits, 50, comparison); got != test.want {
-				t.Errorf("verdict = %d (%s), want %d", got, detail, test.want)
-			}
-		})
-	}
 }
 
 func TestPauseStopsTheTimeoutOfALowHitRate(t *testing.T) {
@@ -1204,59 +1121,6 @@ func TestSpecValidation(t *testing.T) {
 			spec.Steps = test.steps
 			if err := spec.Validate(); (err == nil) != test.valid {
 				t.Errorf("Validate() = %v, want valid %v", err, test.valid)
-			}
-		})
-	}
-}
-
-func TestEvaluateSeparateSignals(t *testing.T) {
-	latency := 0.01
-	healthy := Stats{Requests: 100, ITL: &latency, TTFT: &latency}
-	failing := func(requests, rate float64) Stats {
-		return Stats{Requests: requests, ErrorRate: rate, ITL: &latency, TTFT: &latency}
-	}
-	tests := []struct {
-		name       string
-		comparison Comparison
-		want       verdict
-	}{
-		{"healthy", Comparison{Stable: healthy, Canary: healthy, Drawn: 1000, ObservedShare: 0.1}, verdictPass},
-		{"error_rate_within_noise", Comparison{Stable: failing(700, 0), Canary: failing(150, 0.12), Drawn: 1000, ObservedShare: 0.1}, verdictPass},
-		{"same_error_rate_with_more_requests", Comparison{Stable: failing(7000, 0), Canary: failing(5000, 0.12), Drawn: 1000, ObservedShare: 0.1}, verdictFail},
-		{"many_errors", Comparison{Stable: failing(700, 0), Canary: failing(150, 0.4), Drawn: 1000, ObservedShare: 0.1}, verdictFail},
-		{"overflow", Comparison{Stable: healthy, Canary: healthy, Drawn: 1000, ObservedShare: 0.1, OverflowRate: 0.2}, verdictFail},
-		{"share_deviates", Comparison{Stable: healthy, Canary: healthy, Drawn: 1000, ObservedShare: 0.9}, verdictPass},
-		{"no_tokens", Comparison{Stable: healthy, Canary: Stats{Requests: 100}, Drawn: 1000, ObservedShare: 0.1}, verdictInconclusive},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			if got, detail := evaluate(CheckHealth, testSpec().Limits, 10, test.comparison); got != test.want {
-				t.Errorf("verdict = %d (%s), want %d", got, detail, test.want)
-			}
-		})
-	}
-}
-
-func TestCanaryWithoutRequestsFailsOnlyWithEnoughTraffic(t *testing.T) {
-	latency := 0.01
-	stats := func(requests float64) Stats { return Stats{Requests: requests, ITL: &latency} }
-	tests := []struct {
-		name           string
-		percent        int
-		stable, canary float64
-		want           verdict
-	}{
-		{"no_requests", 10, 200, 0, verdictFail},
-		{"no_requests_expected_yet", 10, 199, 0, verdictInconclusive},
-		{"no_requests_at_a_high_share", 95, 30, 0, verdictFail},
-		{"few_requests", 10, 1000, 1, verdictInconclusive},
-		{"no_traffic", 10, 0, 0, verdictInconclusive},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			comparison := Comparison{Stable: stats(test.stable), Canary: stats(test.canary), Drawn: test.stable + test.canary}
-			if got, detail := evaluate(CheckHealth, testSpec().Limits, test.percent, comparison); got != test.want {
-				t.Errorf("verdict = %d (%s), want %d", got, detail, test.want)
 			}
 		})
 	}

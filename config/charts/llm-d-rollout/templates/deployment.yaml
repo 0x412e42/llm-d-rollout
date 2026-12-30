@@ -17,10 +17,12 @@ spec:
         {{- with .Values.podLabels }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
-      {{- with .Values.podAnnotations }}
       annotations:
+        # The controller reads the profiles only when it starts.
+        checksum/metrics-profiles: {{ toYaml .Values.metricsProfiles | sha256sum }}
+        {{- with .Values.podAnnotations }}
         {{- toYaml . | nindent 8 }}
-      {{- end }}
+        {{- end }}
     spec:
       serviceAccountName: {{ include "llm-d-rollout.name" . }}
       {{- with .Values.imagePullSecrets }}
@@ -37,6 +39,7 @@ spec:
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args:
             - --prometheus-url={{ .Values.prometheusURL }}
+            - --metrics-profiles=/etc/llm-d-rollout/metrics-profiles.yaml
           env:
             - name: POD_NAMESPACE
               valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
@@ -53,6 +56,11 @@ spec:
             capabilities: {drop: [ALL]}
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - {name: metrics-profiles, mountPath: /etc/llm-d-rollout, readOnly: true}
+      volumes:
+        - name: metrics-profiles
+          configMap: {name: {{ include "llm-d-rollout.metricsProfiles" . }}}
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

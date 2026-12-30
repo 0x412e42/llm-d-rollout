@@ -3,7 +3,6 @@ package rollout
 import (
 	"context"
 	"fmt"
-	"math"
 	"slices"
 	"strings"
 	"time"
@@ -42,7 +41,7 @@ func (t *tick) recordStableHitRate(ctx context.Context, version string) error {
 		subject.Pods = append(subject.Pods, instance.Name)
 	}
 	hitRate, err := t.averageHitRate(ctx, subject)
-	t.state.StableHitRatePercent = int(math.Round(100 * hitRate))
+	t.state.StableHitRate = hitRate
 	return err
 }
 
@@ -69,8 +68,12 @@ func (t *tick) waitForWarmStable(ctx context.Context) error {
 }
 
 // observe schedules the next look until warm holds. Windows that began before
-// since would include the cache from before the restart.
+// since would include the cache from before the restart. Without a hit rate
+// there is nothing to observe.
 func (t *tick) observe(ctx context.Context, since, deadline time.Time, target string, warm func(context.Context) (bool, error)) (bool, error) {
+	if !t.spec.Profile.HitRate {
+		return true, nil
+	}
 	if observable := since.Add(t.spec.plateauTime()); t.now.Before(observable) {
 		t.waitUntil(earlier(observable, deadline), target)
 		return false, nil
@@ -88,29 +91,41 @@ func (t *tick) observe(ctx context.Context, since, deadline time.Time, target st
 func (t *tick) stableWarmedUp(ctx context.Context) (bool, error) {
 	stable := t.snapshot.Deployments[t.state.Stable.Deployment]
 	hitRate, settled, err := t.settledHitRate(ctx, stable.subject())
-	required := float64(t.state.StableHitRatePercent*t.spec.Limits.MinHitRatePercent) / 100 / 100
-	return settled && hitRate >= required, err
+	return settled && hitRate >= requiredHitRate(t.state.StableHitRate, t.spec.Limits.MinHitRatePercent), err
 }
 
-func (t *tick) averageHitRate(ctx context.Context, subject Subject) (float64, error) {
+// requiredHitRate is 0 if the hit rate of stable is unknown: then a plateau is
+// enough.
+func requiredHitRate(stable *float64, minPercent int) float64 {
+	if stable == nil {
+		return 0
+	}
+	return *stable * float64(minPercent) / 100
+}
+
+// averageHitRate returns nil if there is too little data.
+func (t *tick) averageHitRate(ctx context.Context, subject Subject) (*float64, error) {
 	samples, err := t.cacheSamples(ctx, subject)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	requests, hits := 0.0, 0.0
 	for _, sample := range samples {
+		if sample.HitRate == nil {
+			continue
+		}
 		requests += sample.Requests
-		hits += sample.Requests * sample.HitRate
+		hits += sample.Requests * *sample.HitRate
 	}
 	if requests < float64(t.spec.Limits.MinRequests) {
-		return 0, nil
+		return nil, nil
 	}
-	return hits / requests, nil
+	return new(hits / requests), nil
 }
 
 func (t *tick) endDisruption() {
 	t.state.DisruptedAt = time.Time{}
 	t.state.StableSince = t.now
 	t.enterStep(t.state.Step)
-	t.decide("StableWarm", "the stable cache is warm, the rollout continues")
+	t.decideWarm("StableWarm", "the stable cache is warm, the rollout continues")
 }

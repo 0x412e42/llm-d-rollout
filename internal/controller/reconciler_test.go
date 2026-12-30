@@ -80,6 +80,7 @@ func scalingUpCanary() *v1alpha1.InferenceCanary {
 		Spec: v1alpha1.InferenceCanarySpec{
 			EPP:              v1alpha1.EPPReference{ConfigMap: v1alpha1.ConfigMapKey{Name: "epp", Key: "config"}},
 			VersionLabel:     "revision",
+			Metrics:          v1alpha1.Metrics{Profile: "engine"},
 			ClassLabel:       v1alpha1.ClassLabel{Key: "track", Stable: "stable", Canary: "canary", Old: "old", Pending: "pending"},
 			Canary:           v1alpha1.CanaryReference{DeploymentRef: v1alpha1.DeploymentReference{Name: "v2"}},
 			StableReplicas:   1,
@@ -200,6 +201,47 @@ func TestFailedTickKeepsThePausedReason(t *testing.T) {
 	}
 }
 
+func TestMetricsReadyTellsTheLastCheck(t *testing.T) {
+	failed, passed := &rollout.MetricsCheck{Problem: "no data for hitRate"}, &rollout.MetricsCheck{}
+	ticks := []struct {
+		name    string
+		phase   rollout.Phase
+		check   *rollout.MetricsCheck
+		tickErr error
+		want    metav1.ConditionStatus
+	}{
+		{"signal_missing", rollout.PhaseStable, failed, nil, metav1.ConditionFalse},
+		{"failed_tick", rollout.PhaseStable, nil, errors.New("prometheus is down"), metav1.ConditionFalse},
+		{"rollout_starts", rollout.PhasePreparing, passed, nil, metav1.ConditionTrue},
+		{"rollout_goes_on", rollout.PhaseProgressing, nil, nil, metav1.ConditionTrue},
+		{"nothing_to_roll_out", rollout.PhaseStable, nil, nil, ""},
+	}
+	canary := &v1alpha1.InferenceCanary{}
+	for _, tick := range ticks {
+		setConditions(canary, rollout.Outcome{State: rollout.State{Phase: tick.phase}, MetricsCheck: tick.check}, tick.tickErr)
+		var got metav1.ConditionStatus
+		if condition := meta.FindStatusCondition(canary.Status.Conditions, conditionMetricsReady); condition != nil {
+			got = condition.Status
+		}
+		if got != tick.want {
+			t.Errorf("%s: MetricsReady = %q, want %q", tick.name, got, tick.want)
+		}
+	}
+}
+
+func TestHitRateGatesFollowTheProfile(t *testing.T) {
+	tests := map[string]rollout.MetricsProfile{
+		"On":  {Known: true, HitRate: true},
+		"Off": {Known: true},
+		"":    {},
+	}
+	for want, profile := range tests {
+		if got := hitRateGates(profile); got != want {
+			t.Errorf("hitRateGates(%+v) = %q, want %q", profile, got, want)
+		}
+	}
+}
+
 func TestLongEventsAreCut(t *testing.T) {
 	recorder := events.NewFakeRecorder(1)
 	message := strings.Repeat("x", maxEventNote+1)
@@ -220,7 +262,7 @@ func TestStatusRoundTripKeepsState(t *testing.T) {
 		LastSampleAt: at, Samples: 3, Failures: 2, Inconclusive: 1, ObservedShare: &share,
 		RollbackCause: rollout.CauseAborted, Reason: "r",
 		StableInstances: []rollout.Instance{{Name: "p", UID: "u", Restarts: 1}}, StableSince: at,
-		DisruptedAt: at, StableHitRatePercent: 60, BelowStableSince: at,
+		DisruptedAt: at, StableHitRate: new(0.57), BelowStableSince: at,
 		RouterInstances: []rollout.Instance{{Name: "r", UID: "v", Restarts: 2}}, RouterRestartedAt: at,
 		Protected: map[string]rollout.Protection{"a": {Deletion: true, TemplateChange: true}},
 	}
@@ -253,7 +295,7 @@ func newClient(t *testing.T, objects ...client.Object) client.Client {
 func newReconciler(kube client.Client) *Reconciler {
 	return &Reconciler{
 		Client: kube, Uncached: kube, Recorder: events.NewFakeRecorder(100), Now: time.Now,
-		Prometheus: prom.Client{API: routerMetrics{}, Now: time.Now},
+		Prometheus: prom.Client{API: routerMetrics{}, Now: time.Now}, Profiles: prom.Profiles{"engine": {}},
 	}
 }
 

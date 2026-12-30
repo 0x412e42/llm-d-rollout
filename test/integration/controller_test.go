@@ -19,15 +19,15 @@ type controller struct {
 	t          *testing.T
 	pool       *pool
 	kubeconfig string
+	profiles   string
 	logs       *safeBuffer
 	command    *exec.Cmd
 }
 
 func startController(t *testing.T, p *pool) *controller {
 	t.Helper()
-	p.CreateAll(testkube.Helm(t, "template", testkube.Release, testkube.Chart, "--namespace="+p.Name,
-		"--show-only=templates/rbac.yaml", "--show-only=templates/protection.yaml",
-		"--set=protectDeployments=true,eppConfigMaps={router-epp},prometheusURL="+p.metrics.URL))
+	p.CreateAll(testkube.Template(t, "--namespace="+p.Name, "--set=protectDeployments=true",
+		"--show-only=templates/rbac.yaml", "--show-only=templates/protection.yaml"))
 	user, err := addUser("system:serviceaccount:" + p.Name + ":" + testkube.Release)
 	if err != nil {
 		t.Fatal(err)
@@ -36,8 +36,11 @@ func startController(t *testing.T, p *pool) *controller {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := &controller{t: t, pool: p, kubeconfig: filepath.Join(t.TempDir(), "kubeconfig"), logs: &safeBuffer{}}
+	c := &controller{t: t, pool: p, kubeconfig: filepath.Join(t.TempDir(), "kubeconfig"), profiles: filepath.Join(t.TempDir(), "profiles"), logs: &safeBuffer{}}
 	if err := os.WriteFile(c.kubeconfig, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(c.profiles, testkube.MetricsProfiles(t), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	c.start()
@@ -64,7 +67,7 @@ func addUser(name string) (*envtest.AuthenticatedUser, error) {
 
 func (c *controller) start() {
 	c.t.Helper()
-	c.command = exec.Command(manager, "--namespace="+c.pool.Name, "--prometheus-url="+c.pool.metrics.URL,
+	c.command = exec.Command(manager, "--namespace="+c.pool.Name, "--prometheus-url="+c.pool.metrics.URL, "--metrics-profiles="+c.profiles,
 		"--metrics-bind-address=0", "--health-probe-bind-address=0")
 	c.command.Env = append(os.Environ(), "KUBECONFIG="+c.kubeconfig)
 	c.command.Stdout, c.command.Stderr = c.logs, c.logs

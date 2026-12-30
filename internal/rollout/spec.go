@@ -34,9 +34,18 @@ type Spec struct {
 	// DisruptionTimeout bounds waiting for cold stable pods to warm up.
 	DisruptionTimeout time.Duration
 	Window            time.Duration
+	Profile           MetricsProfile
 	Limits            Limits
 	Paused            bool
 	Abort             bool
+}
+
+type MetricsProfile struct {
+	Name  string
+	Known bool
+	// HitRate reports whether the profile has a hit rate. Without one, nothing
+	// waits for a warm cache, and a slow TTFT always fails a sample.
+	HitRate bool
 }
 
 type Step struct {
@@ -83,6 +92,9 @@ func (s Spec) Validate() error {
 	if s.StableReplicas < 1 {
 		return errors.New("stableReplicas must be at least 1")
 	}
+	if err := s.Profile.validate(); err != nil {
+		return err
+	}
 	if s.Window <= 0 {
 		return errors.New("analysis.window must be positive")
 	}
@@ -124,6 +136,13 @@ func (s Spec) Validate() error {
 		default:
 			return fmt.Errorf("steps[%d]: one of setWeight, waitFor, analyze is required", i)
 		}
+	}
+	return nil
+}
+
+func (p MetricsProfile) validate() error {
+	if !p.Known {
+		return fmt.Errorf("the controller has no metrics profile %q", p.Name)
 	}
 	return nil
 }

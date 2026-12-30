@@ -71,5 +71,5 @@ func (t *tick) endRouterRestart() {
 	t.state.RouterRestartedAt = time.Time{}
 	t.state.StableSince = t.now
 	t.enterStep(t.state.Step)
-	t.decide("RouterWarm", "the hit rates settled after the router restarted; repeating the current check")
+	t.decideWarm("RouterWarm", "the hit rates settled after the router restarted; repeating the current check")
 }

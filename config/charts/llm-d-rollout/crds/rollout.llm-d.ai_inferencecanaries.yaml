@@ -206,6 +206,17 @@ spec:
                 required:
                 - configMap
                 type: object
+              metrics:
+                default: {}
+                properties:
+                  profile:
+                    default: vllm
+                    description: |-
+                      Profile names the set of PromQL queries for the model server, one of
+                      metricsProfiles in the values of the controller chart.
+                    minLength: 1
+                    type: string
+                type: object
               paused:
                 description: Paused holds the rollout at its current share.
                 type: boolean
@@ -462,6 +473,11 @@ spec:
                   - version
                   type: object
                 type: array
+              hitRateGates:
+                description: |-
+                  HitRateGates is Off if the metrics profile has no hit rate. Then nothing
+                  waits for a warm cache, and a slow TTFT always fails a sample.
+                type: string
               message:
                 type: string
               observedGeneration:
@@ -578,7 +594,9 @@ spec:
                 - version
                 type: object
               stableHitRatePercent:
-                description: StableHitRatePercent is the cache hit rate before DisruptedAt.
+                description: |-
+                  StableHitRatePercent is the cache hit rate before DisruptedAt. It is missing
+                  if there was too little data.
                 format: int32
                 type: integer
               stableInstances:
