@@ -107,12 +107,10 @@ version. ITL, errors, and overflow fail a sample at any hit rate, and a sample w
 all limits passes at any hit rate.
 
 TTFT is judged by its p50, with the limit `analysis.maxTTFTIncreasePercent`, 20 by
-default. A cache miss can take ten times as long as a hit. If stable misses about 5% of
-its requests, p95 sits on the step between the two, and a tiny difference in hit rates
-moves it from one side to the other. So p95 is only a guardrail against a much slower
-tail, with the limit `analysis.maxTTFTP95IncreasePercent`, 100 by default. It is
-compared with the p99 of stable, because with p95 on both sides the step would still
-fail healthy canaries.
+default. The p99 of both versions is only a guardrail against a much slower tail, with
+the limit `analysis.maxTTFTP99IncreasePercent`, 100 by default. If either version has
+fewer than 200 requests in the window, the guardrail is skipped: p99 is then close to the
+maximum.
 
 How long the canary takes to warm up also depends on `revisionGating.affinity` of the
 screener, which the controller does not read. The finer the key, the more prefixes the canary has to
@@ -184,7 +182,7 @@ controller is gone, and are removed the same way.
 | Overflow | `revision_overflow_total` from the canary | from the start |
 | Canary without requests | `revision_selection_total` | from the start |
 | TTFT p50 | profile: `ttftP50` | after `waitFor: Warm`, if the hit rate is close to stable |
-| TTFT p95, with p99 of stable | profile: `ttftP95`, `ttftP99` | after `waitFor: Warm`, if the hit rate is close to stable |
+| TTFT p99 | profile: `ttftP99` | like p50, with at least 200 requests per version |
 
 A sample with fewer than `minRequests` per version does not count. The rollout holds its
 share until there is enough traffic, or until `analyze.timeout`, 1h by default, has
@@ -207,17 +205,26 @@ at `setWeight: 20`, the event `ShareDeviates` reports it once per `setWeight`.
 A profile has one PromQL query for each signal of the model server. `spec.metrics.profile`
 selects it: `vllm`, the default, `sglang`, or a name of your own. Profiles are in
 `metricsProfiles` of the chart values, which also describe the variables of a query.
-Helm merges values, so you can override a single signal. For example, `hitRate` of
-`sglang` averages a gauge that holds the hit rate of the last prefill batch, and SGLang
-versions that reset it while decoding report it too low. Token counters avoid both:
+Helm merges values, so you can override a single signal.
+
+The `sglang` profile is a starting point. Its metric names come from the source of
+SGLang, and it was not checked against a real SGLang server. Verify the names for your
+version, and override the signals that differ in your values. `MetricsReady` reports a
+wrong name, except for `sglang:num_aborted_requests_total`: SGLang exports it only after
+the first abort, so without it the query assumes no errors. If your version has no
+`sglang:cached_tokens_total`, a gauge is a fallback for the hit rate:
 
 ```yaml
 metricsProfiles:
   sglang:
     hitRate: >-
-      (sum(increase(sglang:cached_tokens_total{namespace="{{.Namespace}}",pod=~"{{.Pods}}"}[{{.Window}}])) or vector(0))
-      / sum(increase(sglang:prompt_tokens_total{namespace="{{.Namespace}}",pod=~"{{.Pods}}"}[{{.Window}}]))
+      avg(avg_over_time(sglang:cache_hit_rate{namespace="{{.Namespace}}",pod=~"{{.Pods}}"}[{{.Window}}]))
 ```
+
+The gauge holds the hit rate of the last prefill batch, so its average ignores how much
+traffic each pod gets, and a pod without traffic keeps its last value. A cold replacement
+of a stable pod can then hold the rollout until `stableDisruption.timeout`, although it
+does not affect the comparison.
 
 A change of the profiles restarts the controller, which refuses to start with an invalid
 one.
@@ -246,6 +253,10 @@ not 0: the canary does not count as warm, and a slow TTFT is inconclusive.
   `maxErrorRateIncreasePercent`: 15 points at 700 and 230 requests, 4 points at
   7000 and 3000. Use a longer `analysis.window` to detect smaller increases.
   Requests that are long compared to the window also look like errors.
+- A cache miss can take ten times as long as a hit. If about 1% of the requests miss, p99
+  sits on the step between the two and can jump to the other side by chance, on either
+  version. A healthy canary can then fail samples. If that happens, raise
+  `analysis.maxTTFTP99IncreasePercent` above the step, 1000 for the example.
 - If EPP is down, the standalone chart's Envoy sends requests to any Ready pod
   in the pool, including pending ones. The controller cannot prevent it.
 - A pod without any class label gets traffic until the controller labels it.

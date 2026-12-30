@@ -91,7 +91,6 @@ func (s sample) stats(ctx context.Context, subject rollout.Subject) (rollout.Sta
 		HitRate:   values[HitRate],
 		ITL:       values[ITLP95],
 		TTFT:      values[TTFTP50],
-		TTFTP95:   values[TTFTP95],
 		TTFTP99:   values[TTFTP99],
 	}, nil
 }

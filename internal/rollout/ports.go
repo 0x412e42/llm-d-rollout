@@ -62,7 +62,6 @@ type Stats struct {
 	ITL       *float64
 	// TTFT is the p50.
 	TTFT    *float64
-	TTFTP95 *float64
 	TTFTP99 *float64
 }
 

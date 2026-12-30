@@ -17,6 +17,10 @@ const (
 	verdictLowHitRate
 )
 
+// minTailRequests is needed per version to compare p99. With fewer requests it
+// is close to the maximum, which a single slow request decides.
+const minTailRequests = 200
+
 func evaluate(check Check, spec Spec, percent int, comparison Comparison) (verdict, string) {
 	limits := spec.Limits
 	stable, canary := comparison.Stable, comparison.Canary
@@ -83,15 +87,14 @@ func shareDeviates(percent int, observed float64) bool {
 	return observed > 0 && math.Abs(observed-share) > min(share, 1-share)/2
 }
 
-// describeSlowFirstToken compares the canary's p95 with the p99 of stable. With
-// p95 on both sides, one version could show a cache hit and the other a miss,
-// although their hit rates hardly differ.
 func describeSlowFirstToken(stable, canary Stats, limits Limits) string {
 	switch {
 	case regressed(stable.TTFT, canary.TTFT, limits.TTFTIncreasePercent):
 		return fmt.Sprintf("TTFT p50 %.4fs vs %.4fs on stable", *canary.TTFT, *stable.TTFT)
-	case regressed(stable.TTFTP99, canary.TTFTP95, limits.TTFTP95IncreasePercent):
-		return fmt.Sprintf("TTFT p95 %.4fs vs p99 %.4fs on stable", *canary.TTFTP95, *stable.TTFTP99)
+	case min(stable.Requests, canary.Requests) < minTailRequests:
+		return ""
+	case regressed(stable.TTFTP99, canary.TTFTP99, limits.TTFTP99IncreasePercent):
+		return fmt.Sprintf("TTFT p99 %.4fs vs %.4fs on stable", *canary.TTFTP99, *stable.TTFTP99)
 	default:
 		return ""
 	}

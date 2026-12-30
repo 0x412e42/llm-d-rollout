@@ -104,11 +104,12 @@ spec:
                     format: int32
                     minimum: 0
                     type: integer
-                  maxTTFTP95IncreasePercent:
+                  maxTTFTP99IncreasePercent:
                     default: 100
                     description: |-
-                      MaxTTFTP95IncreasePercent compares the canary's p95 with the p99 of stable,
-                      so that a few more cache misses do not fail a sample.
+                      MaxTTFTP99IncreasePercent compares the p99 of both versions. It is a
+                      guardrail for the tail, and not checked if either version has fewer than
+                      200 requests in the window.
                     format: int32
                     minimum: 0
                     type: integer
