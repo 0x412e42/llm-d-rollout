@@ -18,13 +18,12 @@ const (
 	HitRate   = "hitRate"
 	ITLP95    = "itlP95"
 	TTFTP50   = "ttftP50"
-	TTFTP95   = "ttftP95"
 	TTFTP99   = "ttftP99"
 )
 
-var signals = []string{Requests, ErrorRate, HitRate, ITLP95, TTFTP50, TTFTP95, TTFTP99}
+var signals = []string{Requests, ErrorRate, HitRate, ITLP95, TTFTP50, TTFTP99}
 
-var quantiles = map[string]float64{ITLP95: 0.95, TTFTP50: 0.5, TTFTP95: 0.95, TTFTP99: 0.99}
+var quantiles = map[string]float64{ITLP95: 0.95, TTFTP50: 0.5, TTFTP99: 0.99}
 
 // Profile holds a PromQL template for each signal of a model server. Only
 // HitRate may be missing.

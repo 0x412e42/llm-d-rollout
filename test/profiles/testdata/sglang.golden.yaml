@@ -1,7 +1,6 @@
 errorRate: (sum(increase(sglang:num_aborted_requests_total{namespace="inference",pod=~"model-v1[.]0-a|model-v1[.]0-b"}[60000ms])) or vector(0)) / sum(increase(sglang:num_requests_total{namespace="inference",pod=~"model-v1[.]0-a|model-v1[.]0-b"}[60000ms]))
-hitRate: avg(avg_over_time(sglang:cache_hit_rate{namespace="inference",pod=~"model-v1[.]0-a|model-v1[.]0-b"}[60000ms]))
+hitRate: sum(increase(sglang:cached_tokens_total{namespace="inference",pod=~"model-v1[.]0-a|model-v1[.]0-b"}[60000ms])) / sum(increase(sglang:prompt_tokens_total{namespace="inference",pod=~"model-v1[.]0-a|model-v1[.]0-b"}[60000ms]))
 itlP95: histogram_quantile(0.95, sum by (le) (rate(sglang:inter_token_latency_seconds_bucket{namespace="inference",pod=~"model-v1[.]0-a|model-v1[.]0-b"}[60000ms])))
 requests: sum(increase(sglang:num_requests_total{namespace="inference",pod=~"model-v1[.]0-a|model-v1[.]0-b"}[60000ms]))
 ttftP50: histogram_quantile(0.5, sum by (le) (rate(sglang:time_to_first_token_seconds_bucket{namespace="inference",pod=~"model-v1[.]0-a|model-v1[.]0-b"}[60000ms])))
-ttftP95: histogram_quantile(0.95, sum by (le) (rate(sglang:time_to_first_token_seconds_bucket{namespace="inference",pod=~"model-v1[.]0-a|model-v1[.]0-b"}[60000ms])))
 ttftP99: histogram_quantile(0.99, sum by (le) (rate(sglang:time_to_first_token_seconds_bucket{namespace="inference",pod=~"model-v1[.]0-a|model-v1[.]0-b"}[60000ms])))

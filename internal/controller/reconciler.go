@@ -32,9 +32,9 @@ import (
 )
 
 const (
-	conditionProgressing = "Progressing"
-	conditionPaused      = "Paused"
-	conditionDegraded    = "Degraded"
+	conditionProgressing  = "Progressing"
+	conditionPaused       = "Paused"
+	conditionDegraded     = "Degraded"
 	conditionMetricsReady = "MetricsReady"
 )
 

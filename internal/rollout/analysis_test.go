@@ -64,41 +64,48 @@ func TestCanaryWithoutRequestsFailsOnlyWithEnoughTraffic(t *testing.T) {
 
 func TestLatencyVerdict(t *testing.T) {
 	const hit, miss = 0.03, 0.38
-	stats := func(hitRate *float64, p50, p95, p99 float64) Stats {
-		return Stats{Requests: 100, HitRate: hitRate, ITL: new(0.01), TTFT: &p50, TTFTP95: &p95, TTFTP99: &p99}
+	stats := func(hitRate *float64, p50, p99 float64) Stats {
+		return Stats{Requests: minTailRequests, HitRate: hitRate, ITL: new(0.01), TTFT: &p50, TTFTP99: &p99}
 	}
-	stable := stats(new(0.9), hit, miss, miss)
-	coldAndDegraded := stats(new(0.5), miss, miss, miss)
+	withFewRequests := func(s Stats) Stats {
+		s.Requests--
+		return s
+	}
+	stable := stats(new(0.9), hit, miss)
+	slowTail := stats(new(0.9), hit, 2.1*miss)
+	coldAndDegraded := stats(new(0.5), miss, miss)
 	coldAndDegraded.ITL = new(0.02)
 	tests := []struct {
 		name           string
 		stable, canary Stats
 		want           verdict
 	}{
-		{"p95_is_a_miss_like_p99_of_stable", stable, stats(new(0.9), hit, miss, miss), verdictPass},
-		{"tail_within_the_limit", stable, stats(new(0.9), hit, 1.9*miss, miss), verdictPass},
-		{"tail_beyond_the_limit", stable, stats(new(0.9), hit, 2.1*miss, miss), verdictFail},
-		{"tail_beyond_the_limit_and_the_gap", stable, stats(new(0.85), hit, 2.1*miss, miss), verdictLowHitRate},
-		{"slow_median", stable, stats(new(0.9), 1.3*hit, miss, miss), verdictFail},
-		{"slow_median_within_the_gap", stable, stats(new(0.88), 1.3*hit, miss, miss), verdictFail},
-		{"slow_median_at_a_higher_hit_rate", stable, stats(new(0.95), 1.3*hit, miss, miss), verdictFail},
+		{"same_latencies", stable, stable, verdictPass},
+		{"tail_within_the_limit", stable, stats(new(0.9), hit, 1.9*miss), verdictPass},
+		{"tail_beyond_the_limit", stable, slowTail, verdictFail},
+		{"tail_beyond_the_limit_and_the_gap", stable, stats(new(0.85), hit, 2.1*miss), verdictLowHitRate},
+		{"tail_of_few_canary_requests", stable, withFewRequests(slowTail), verdictPass},
+		{"tail_of_few_stable_requests", withFewRequests(stable), slowTail, verdictPass},
+		{"slow_median_of_few_requests", stable, withFewRequests(stats(new(0.9), 1.3*hit, miss)), verdictFail},
+		{"slow_median_within_the_gap", stable, stats(new(0.88), 1.3*hit, miss), verdictFail},
+		{"slow_median_at_a_higher_hit_rate", stable, stats(new(0.95), 1.3*hit, miss), verdictFail},
 		// 95% of the hit rate of stable, but 1.45 times its misses.
-		{"slow_median_beyond_the_gap", stable, stats(new(0.855), 1.3*hit, miss, miss), verdictLowHitRate},
-		{"fast_beyond_the_gap", stable, stats(new(0.5), hit, miss, miss), verdictPass},
+		{"slow_median_beyond_the_gap", stable, stats(new(0.855), 1.3*hit, miss), verdictLowHitRate},
+		{"fast_beyond_the_gap", stable, stats(new(0.5), hit, miss), verdictPass},
 		{"slow_tokens_beyond_the_gap", stable, coldAndDegraded, verdictFail},
 		{"no_first_tokens", stable, Stats{Requests: 100, HitRate: new(0.9), ITL: new(0.01)}, verdictInconclusive},
-		{"slow_without_a_canary_hit_rate", stable, stats(nil, miss, miss, miss), verdictInconclusive},
-		{"slow_without_a_stable_hit_rate", stats(nil, hit, miss, miss), stats(new(0.9), miss, miss, miss), verdictInconclusive},
+		{"slow_without_a_canary_hit_rate", stable, stats(nil, miss, miss), verdictInconclusive},
+		{"slow_without_a_stable_hit_rate", stats(nil, hit, miss), stats(new(0.9), miss, miss), verdictInconclusive},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			assertVerdict(t, CheckLatency, testSpec(), 50, Comparison{Stable: test.stable, Canary: test.canary, Drawn: 200}, test.want)
+			assertVerdict(t, CheckLatency, testSpec(), 50, Comparison{Stable: test.stable, Canary: test.canary, Drawn: 400}, test.want)
 		})
 	}
 	t.Run("slow_and_no_hit_rate_in_the_profile", func(t *testing.T) {
 		spec := testSpec()
 		spec.Profile.HitRate = false
-		comparison := Comparison{Stable: stats(nil, hit, miss, miss), Canary: stats(nil, miss, miss, miss), Drawn: 200}
+		comparison := Comparison{Stable: stats(nil, hit, miss), Canary: stats(nil, miss, miss), Drawn: 400}
 		assertVerdict(t, CheckLatency, spec, 50, comparison, verdictFail)
 	})
 }

@@ -224,11 +224,12 @@ type Analysis struct {
 	// +kubebuilder:default=20
 	// +kubebuilder:validation:Minimum=0
 	MaxTTFTIncreasePercent *int32 `json:"maxTTFTIncreasePercent,omitempty"`
-	// MaxTTFTP95IncreasePercent compares the canary's p95 with the p99 of stable,
-	// so that a few more cache misses do not fail a sample.
+	// MaxTTFTP99IncreasePercent compares the p99 of both versions. It is a
+	// guardrail for the tail, and not checked if either version has fewer than
+	// 200 requests in the window.
 	// +kubebuilder:default=100
 	// +kubebuilder:validation:Minimum=0
-	MaxTTFTP95IncreasePercent *int32 `json:"maxTTFTP95IncreasePercent,omitempty"`
+	MaxTTFTP99IncreasePercent *int32 `json:"maxTTFTP99IncreasePercent,omitempty"`
 	// MaxErrorRateIncreasePercent is in percentage points.
 	// +kubebuilder:default=5
 	// +kubebuilder:validation:Minimum=0

@@ -3,6 +3,6 @@ router:
   sum(increase(llm_d_epp_disaggregatedset_revision_selection_total{namespace="inference",plugin_name="screener",revision="2"}[60000ms])): 100
   sum(increase(llm_d_epp_disaggregatedset_revision_selection_total{namespace="inference",plugin_name="screener",revision="1",source!="header"}[60000ms])): 900
   sum(increase(llm_d_epp_disaggregatedset_revision_selection_total{namespace="inference",plugin_name="screener",revision="2",source!="header"}[60000ms])): 100
-stable: {requests: 900, errorRate: 0, hitRate: 0.9, itlP95: 0.02, ttftP50: 0.1, ttftP95: 0.4, ttftP99: 0.8}
+stable: {requests: 900, errorRate: 0, hitRate: 0.9, itlP95: 0.02, ttftP50: 0.1, ttftP99: 0.8}
 # 20 of the 100 requests never finished, and 5 of the others failed.
-canary: {requests: 80, errorRate: 0.0625, hitRate: 0.85, itlP95: 0.03, ttftP50: 0.2, ttftP95: 0.5, ttftP99: 1.5}
+canary: {requests: 80, errorRate: 0.0625, hitRate: 0.85, itlP95: 0.03, ttftP50: 0.2, ttftP99: 1.5}

@@ -201,7 +201,7 @@ func (p *pool) Compare(_ context.Context, stable, canary Subject, _ time.Duratio
 	}
 	return Comparison{
 		Stable:        Stats{Requests: p.requests, HitRate: p.observedHitRate(p.averageHitRate(stable, p.now)), ITL: &stableITL, TTFT: &stableTTFT, TTFTP99: &stableTTFT},
-		Canary:        Stats{Requests: p.requests, HitRate: p.observedHitRate(p.averageHitRate(canary, p.now)), ErrorRate: p.canaryErrors, ITL: &p.canaryITL, TTFT: &canaryTTFT, TTFTP95: &canaryTTFT},
+		Canary:        Stats{Requests: p.requests, HitRate: p.observedHitRate(p.averageHitRate(canary, p.now)), ErrorRate: p.canaryErrors, ITL: &p.canaryITL, TTFT: &canaryTTFT, TTFTP99: &canaryTTFT},
 		Drawn:         10 * p.requests,
 		ObservedShare: cmp.Or(p.observedShare, float64(p.loaded)/100),
 		OverflowRate:  p.overflowRate,
@@ -276,7 +276,7 @@ func testSpec() Spec {
 		Window:            time.Minute,
 		Profile:           MetricsProfile{Name: "engine", Known: true, HitRate: true},
 		Limits: Limits{
-			ITLIncreasePercent: 20, TTFTIncreasePercent: 20, TTFTP95IncreasePercent: 100, ErrorRateIncreasePercent: 5,
+			ITLIncreasePercent: 20, TTFTIncreasePercent: 20, TTFTP99IncreasePercent: 100, ErrorRateIncreasePercent: 5,
 			OverflowPercent: 5, WarmUpTolerancePercent: 5, MinRequests: 20,
 			MinHitRatePercent: 80, HitRateGapPoints: 3,
 		},

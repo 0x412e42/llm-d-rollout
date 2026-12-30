@@ -76,7 +76,7 @@ type Analyze struct {
 type Limits struct {
 	ITLIncreasePercent       int
 	TTFTIncreasePercent      int
-	TTFTP95IncreasePercent   int
+	TTFTP99IncreasePercent   int
 	ErrorRateIncreasePercent int
 	OverflowPercent          int
 	HitRateGapPoints         int

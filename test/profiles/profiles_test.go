@@ -84,8 +84,8 @@ func TestProfilesReadTheSameSignals(t *testing.T) {
 				t.Fatal(err)
 			}
 			want := rollout.Comparison{
-				Stable: rollout.Stats{Requests: 900, HitRate: new(0.9), ITL: new(0.02), TTFT: new(0.1), TTFTP95: new(0.4), TTFTP99: new(0.8)},
-				Canary: rollout.Stats{Requests: 100, ErrorRate: 0.25, HitRate: new(0.85), ITL: new(0.03), TTFT: new(0.2), TTFTP95: new(0.5), TTFTP99: new(1.5)},
+				Stable: rollout.Stats{Requests: 900, HitRate: new(0.9), ITL: new(0.02), TTFT: new(0.1), TTFTP99: new(0.8)},
+				Canary: rollout.Stats{Requests: 100, ErrorRate: 0.25, HitRate: new(0.85), ITL: new(0.03), TTFT: new(0.2), TTFTP99: new(1.5)},
 				Drawn:  1000, ObservedShare: 0.1,
 			}
 			if !reflect.DeepEqual(got, want) {

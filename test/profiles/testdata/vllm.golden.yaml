@@ -3,5 +3,4 @@ hitRate: sum(increase(vllm:prefix_cache_hits_total{namespace="inference",pod=~"m
 itlP95: histogram_quantile(0.95, sum by (le) (rate(vllm:inter_token_latency_seconds_bucket{namespace="inference",pod=~"model-v1[.]0-a|model-v1[.]0-b"}[60000ms])))
 requests: sum(increase(vllm:request_success_total{namespace="inference",pod=~"model-v1[.]0-a|model-v1[.]0-b"}[60000ms]))
 ttftP50: histogram_quantile(0.5, sum by (le) (rate(vllm:time_to_first_token_seconds_bucket{namespace="inference",pod=~"model-v1[.]0-a|model-v1[.]0-b"}[60000ms])))
-ttftP95: histogram_quantile(0.95, sum by (le) (rate(vllm:time_to_first_token_seconds_bucket{namespace="inference",pod=~"model-v1[.]0-a|model-v1[.]0-b"}[60000ms])))
 ttftP99: histogram_quantile(0.99, sum by (le) (rate(vllm:time_to_first_token_seconds_bucket{namespace="inference",pod=~"model-v1[.]0-a|model-v1[.]0-b"}[60000ms])))

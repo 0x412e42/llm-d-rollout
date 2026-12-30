@@ -32,22 +32,21 @@ metricsProfiles:
       histogram_quantile({{.Quantile}}, sum by (le) (rate(vllm:inter_token_latency_seconds_bucket{namespace="{{.Namespace}}",pod=~"{{.Pods}}"}[{{.Window}}])))
     ttftP50: &vllmTTFT >-
       histogram_quantile({{.Quantile}}, sum by (le) (rate(vllm:time_to_first_token_seconds_bucket{namespace="{{.Namespace}}",pod=~"{{.Pods}}"}[{{.Window}}])))
-    ttftP95: *vllmTTFT
     ttftP99: *vllmTTFT
+  # A starting point, not checked against a real SGLang server.
   sglang:
     requests: >-
       sum(increase(sglang:num_requests_total{namespace="{{.Namespace}}",pod=~"{{.Pods}}"}[{{.Window}}]))
     errorRate: >-
       (sum(increase(sglang:num_aborted_requests_total{namespace="{{.Namespace}}",pod=~"{{.Pods}}"}[{{.Window}}])) or vector(0))
       / sum(increase(sglang:num_requests_total{namespace="{{.Namespace}}",pod=~"{{.Pods}}"}[{{.Window}}]))
-    # A gauge with the hit rate of the last prefill batch.
     hitRate: >-
-      avg(avg_over_time(sglang:cache_hit_rate{namespace="{{.Namespace}}",pod=~"{{.Pods}}"}[{{.Window}}]))
+      sum(increase(sglang:cached_tokens_total{namespace="{{.Namespace}}",pod=~"{{.Pods}}"}[{{.Window}}]))
+      / sum(increase(sglang:prompt_tokens_total{namespace="{{.Namespace}}",pod=~"{{.Pods}}"}[{{.Window}}]))
     itlP95: >-
       histogram_quantile({{.Quantile}}, sum by (le) (rate(sglang:inter_token_latency_seconds_bucket{namespace="{{.Namespace}}",pod=~"{{.Pods}}"}[{{.Window}}])))
     ttftP50: &sglangTTFT >-
       histogram_quantile({{.Quantile}}, sum by (le) (rate(sglang:time_to_first_token_seconds_bucket{namespace="{{.Namespace}}",pod=~"{{.Pods}}"}[{{.Window}}])))
-    ttftP95: *sglangTTFT
     ttftP99: *sglangTTFT
 
 # REQUIRED. Names of the Endpoint Picker ConfigMaps the controller may edit:

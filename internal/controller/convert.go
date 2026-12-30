@@ -25,7 +25,7 @@ func toSpec(in v1alpha1.InferenceCanarySpec, profiles prom.Profiles) rollout.Spe
 		Limits: rollout.Limits{
 			ITLIncreasePercent:       int(ptr.Deref(in.Analysis.MaxITLIncreasePercent, 0)),
 			TTFTIncreasePercent:      int(ptr.Deref(in.Analysis.MaxTTFTIncreasePercent, 0)),
-			TTFTP95IncreasePercent:   int(ptr.Deref(in.Analysis.MaxTTFTP95IncreasePercent, 0)),
+			TTFTP99IncreasePercent:   int(ptr.Deref(in.Analysis.MaxTTFTP99IncreasePercent, 0)),
 			ErrorRateIncreasePercent: int(ptr.Deref(in.Analysis.MaxErrorRateIncreasePercent, 0)),
 			OverflowPercent:          int(ptr.Deref(in.Analysis.MaxOverflowPercent, 0)),
 			HitRateGapPoints:         int(ptr.Deref(in.Analysis.MaxHitRateGapPoints, 0)),

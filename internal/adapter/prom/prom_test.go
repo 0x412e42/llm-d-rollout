@@ -21,7 +21,6 @@ engine:
   hitRate: hit_rate{pod=~"{{.Pods}}"}
   itlP95: itl{pod=~"{{.Pods}}",q="{{.Quantile}}"}
   ttftP50: &ttft ttft{pod=~"{{.Pods}}",q="{{.Quantile}}"}
-  ttftP95: *ttft
   ttftP99: *ttft
 `
 
@@ -86,8 +85,7 @@ func TestCompare(t *testing.T) {
 		{[]string{"hit_rate{", "v2-a"}, 0.5},
 		{[]string{"itl{", "v2-a", `q="0.95"`}, 0.02},
 		{[]string{"ttft{", "v2-a", `q="0.5"`}, 0.03},
-		{[]string{"ttft{", "v2-a", `q="0.95"`}, 0.4},
-		{[]string{"ttft{", "v2-a", `q="0.99"`}, math.NaN()},
+		{[]string{"ttft{", "v2-a", `q="0.99"`}, 0.4},
 	})
 	got, err := a.Compare(context.Background(), stable, canary, time.Minute)
 	if err != nil {
@@ -105,13 +103,13 @@ func TestCompare(t *testing.T) {
 		want float64
 	}{
 		"hit rate": {got.Canary.HitRate, 0.5}, "ITL": {got.Canary.ITL, 0.02},
-		"TTFT p50": {got.Canary.TTFT, 0.03}, "TTFT p95": {got.Canary.TTFTP95, 0.4},
+		"TTFT p50": {got.Canary.TTFT, 0.03}, "TTFT p99": {got.Canary.TTFTP99, 0.4},
 	} {
 		if signal.got == nil || *signal.got != signal.want {
 			t.Errorf("%s = %v, want %v", name, signal.got, signal.want)
 		}
 	}
-	if got.Stable.HitRate != nil || got.Canary.TTFTP99 != nil || got.Stable.ITL != nil {
+	if got.Stable.HitRate != nil || got.Stable.ITL != nil {
 		t.Error("a signal without observations must be nil")
 	}
 }
@@ -155,7 +153,7 @@ func TestCheckNamesTheSignal(t *testing.T) {
 	}{
 		"every_signal":   {result{value: model.Vector{one}}, ""},
 		"scalar":         {result{value: &model.Scalar{Value: 1}}, ""},
-		"empty":          {answers{{[]string{"requests{"}, 1}, {[]string{"error_rate{"}, 0}, {[]string{"hit_rate{"}, 0}, {[]string{"itl{"}, 1}}, "no data for ttftP50, ttftP95, ttftP99"},
+		"empty":          {answers{{[]string{"requests{"}, 1}, {[]string{"error_rate{"}, 0}, {[]string{"hit_rate{"}, 0}, {[]string{"itl{"}, 1}}, "no data for ttftP50, ttftP99"},
 		"not_a_number":   {answers{{[]string{"error_rate{"}, math.NaN()}, {[]string{"{"}, 1}}, "no data for errorRate"},
 		"error":          {result{err: errors.New("bad query")}, "signal requests: "},
 		"several_series": {result{value: model.Vector{one, one}}, "returned 2 series"},
