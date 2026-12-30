@@ -15,9 +15,13 @@ import (
 
 func toSpec(in v1alpha1.InferenceCanarySpec, profiles prom.Profiles) rollout.Spec {
 	spec := rollout.Spec{
-		CanaryDeployment:  in.Canary.DeploymentRef.Name,
-		StableReplicas:    int(in.StableReplicas),
-		ScaleDownDelay:    ptr.Deref(in.Promotion.ScaleDownDelay, metav1.Duration{}).Duration,
+		CanaryDeployment: in.Canary.DeploymentRef.Name,
+		StableReplicas:   int(in.StableReplicas),
+		Replacement: rollout.Replacement{
+			MaxSurge:      int(ptr.Deref(in.Replacement.MaxSurge, 0)),
+			WarmUpTimeout: in.Replacement.WarmUpTimeout.Duration,
+			HealthCheck:   toAnalyze(string(rollout.CheckHealth), in.Replacement.HealthCheck),
+		},
 		ProgressTimeout:   in.ProgressTimeout.Duration,
 		DisruptionTimeout: in.StableDisruption.Timeout.Duration,
 		Window:            in.Analysis.Window.Duration,
@@ -54,11 +58,7 @@ func toMetricsProfile(name string, profiles prom.Profiles) rollout.MetricsProfil
 func toStep(in v1alpha1.Step) rollout.Step {
 	switch {
 	case in.SetWeight != nil:
-		weight := rollout.SetWeight{Percent: int(*in.SetWeight)}
-		if in.CanaryReplicas != nil {
-			weight.CanaryReplicas = int(*in.CanaryReplicas)
-		}
-		return rollout.Step{SetWeight: &weight}
+		return rollout.Step{SetWeight: new(int(*in.SetWeight))}
 	case in.WaitFor != nil:
 		return rollout.Step{WarmUp: &rollout.WarmUp{
 			Interval:          in.WaitFor.Interval.Duration,
@@ -66,15 +66,19 @@ func toStep(in v1alpha1.Step) rollout.Step {
 			MinHitRatePercent: int(ptr.Deref(in.WaitFor.MinHitRatePercent, 0)),
 		}}
 	case in.Analyze != nil:
-		return rollout.Step{Analyze: &rollout.Analyze{
-			Check:        rollout.Check(in.Analyze.Check),
-			Interval:     in.Analyze.Interval.Duration,
-			Count:        int(in.Analyze.Count),
-			FailureLimit: int(ptr.Deref(in.Analyze.FailureLimit, 0)),
-			Timeout:      in.Analyze.Timeout.Duration,
-		}}
+		return rollout.Step{Analyze: new(toAnalyze(in.Analyze.Check, in.Analyze.Sampling))}
 	default:
 		return rollout.Step{}
+	}
+}
+
+func toAnalyze(check string, in v1alpha1.Sampling) rollout.Analyze {
+	return rollout.Analyze{
+		Check:        rollout.Check(check),
+		Interval:     in.Interval.Duration,
+		Count:        int(in.Count),
+		FailureLimit: int(ptr.Deref(in.FailureLimit, 0)),
+		Timeout:      in.Timeout.Duration,
 	}
 }
 
@@ -98,9 +102,12 @@ func toState(in v1alpha1.InferenceCanaryStatus) rollout.State {
 		StepsHash:      in.StepsHash,
 		StepStartedAt:  toTime(in.StepStartedAt),
 		AppliedPercent: int(in.AppliedPercent),
+		Split:          rollout.Split(in.TrafficSplit),
+		CanaryReplicas: int(in.CanaryReplicas),
+		StableReplicas: int(in.StableReplicas),
+		Replacement:    rollout.ReplacementStage(in.Replacement),
 		AckedAt:        toTime(in.ShareAcknowledgedAt),
 		WarmedAt:       toTime(in.WarmedAt),
-		SwitchedAt:     toTime(in.SwitchedAt),
 		PausedAt:       toTime(in.PausedAt),
 		LastSampleAt:   toTime(in.Samples.LastAt),
 		Samples:        int(in.Samples.Completed),
@@ -143,9 +150,12 @@ func applyState(state rollout.State, out *v1alpha1.InferenceCanaryStatus) {
 	out.StepsHash = state.StepsHash
 	out.StepStartedAt = fromTime(state.StepStartedAt)
 	out.AppliedPercent = int32(state.AppliedPercent)
+	out.TrafficSplit = string(state.Split)
+	out.CanaryReplicas = int32(state.CanaryReplicas)
+	out.StableReplicas = int32(state.StableReplicas)
+	out.Replacement = string(state.Replacement)
 	out.ShareAcknowledgedAt = fromTime(state.AckedAt)
 	out.WarmedAt = fromTime(state.WarmedAt)
-	out.SwitchedAt = fromTime(state.SwitchedAt)
 	out.PausedAt = fromTime(state.PausedAt)
 	out.Samples = v1alpha1.SampleStatus{
 		LastAt:       fromTime(state.LastSampleAt),

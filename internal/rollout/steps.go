@@ -9,15 +9,16 @@ import (
 func (t *tick) progress(ctx context.Context) error {
 	if hash := t.spec.stepsHash(); hash != t.state.StepsHash {
 		t.state.StepsHash = hash
+		t.state.Replacement = ReplacementChecked
 		t.enterStep(0)
 		t.decide("StepsChanged", "steps changed; restarting from the first step")
 		return nil
 	}
 	if t.state.Step >= len(t.spec.Steps) {
-		t.state.Phase = PhaseScalingUp
+		t.state.Phase = PhasePromoting
 		t.state.StepStartedAt = t.now
-		t.decide("PromotionStarted", fmt.Sprintf("all steps passed; scaling version %s to %d replicas",
-			t.state.Canary.Version, t.spec.StableReplicas))
+		t.decide("PromotionStarted", fmt.Sprintf("all steps passed; version %s replaces the remaining pods of %s",
+			t.state.Canary.Version, t.state.Stable.Version))
 		return nil
 	}
 	step := t.spec.Steps[t.state.Step]
@@ -29,7 +30,12 @@ func (t *tick) progress(ctx context.Context) error {
 	case step.WarmUp != nil:
 		return t.warmUp(ctx, *step.WarmUp)
 	default:
-		return t.analyze(ctx, *step.Analyze)
+		passed, err := t.analyze(ctx, *step.Analyze)
+		if passed {
+			t.state.Replacement = ReplacementChecked
+			t.enterStep(t.state.Step + 1)
+		}
+		return err
 	}
 }
 
@@ -37,6 +43,10 @@ func (t *tick) enterStep(index int) {
 	t.state.Step = index
 	t.state.StepStartedAt = t.now
 	t.resetSamples()
+}
+
+func (t *tick) restartStep() {
+	t.enterStep(t.state.Step)
 }
 
 func (t *tick) resetSamples() {
@@ -47,42 +57,14 @@ func (t *tick) resetSamples() {
 	t.state.BelowStableSince = time.Time{}
 }
 
-func (t *tick) setWeight(ctx context.Context, step SetWeight) error {
-	canary := t.snapshot.Deployments[t.state.Canary.Deployment]
-	if canary.Replicas < step.CanaryReplicas {
-		if err := t.Workload.Scale(ctx, canary.Name, step.CanaryReplicas); err != nil {
-			return fmt.Errorf("scale up canary: %w", err)
-		}
+func (t *tick) setWeight(ctx context.Context, percent int) error {
+	done, err := t.moveTo(ctx, t.spec.layoutFor(percent))
+	if !done || err != nil {
+		return err
 	}
-	if ready := canary.ready(ClassCanary); ready < step.CanaryReplicas {
-		t.waitForProgress(CauseProgressTimeout, fmt.Sprintf("canary pods: %d of %d ready", ready, step.CanaryReplicas))
-		return nil
-	}
-	if t.state.AppliedPercent != step.Percent {
-		t.state.AppliedPercent = step.Percent
-		t.state.StepStartedAt = t.now
-		t.decide("WeightSet", fmt.Sprintf("setting the canary share to %d%%", step.Percent))
-		return nil
-	}
-	acked, err := t.Router.VerifyShare(ctx, t.state.Canary.Version, step.Percent)
-	if err != nil {
-		return fmt.Errorf("verify share: %w", err)
-	}
-	if !acked {
-		t.waitForProgress(CauseAckTimeout, fmt.Sprintf("the router to apply %d%%", step.Percent))
-		return nil
-	}
-	// Extra pods leave only once the lower share is in effect.
-	if canary.Replicas > step.CanaryReplicas {
-		if err := t.Workload.Scale(ctx, canary.Name, step.CanaryReplicas); err != nil {
-			return fmt.Errorf("scale down canary: %w", err)
-		}
-	}
-	t.state.AckedAt = t.now
-	t.state.WarmedAt = time.Time{}
-	t.state.ObservedShare = nil
+	t.shareAcknowledged()
 	t.enterStep(t.state.Step + 1)
-	t.decide("WeightAcknowledged", fmt.Sprintf("the router applies a canary share of %d%%", step.Percent))
+	t.decide("WeightAcknowledged", "the router applies a canary share of "+formatShare(t.state.layout().share()))
 	return nil
 }
 
@@ -179,11 +161,11 @@ func (t *tick) cacheSamples(ctx context.Context, subject Subject) ([]CacheSample
 	return samples, nil
 }
 
-func (t *tick) analyze(ctx context.Context, step Analyze) error {
+func (t *tick) analyze(ctx context.Context, step Analyze) (passed bool, err error) {
 	deadline := t.state.StepStartedAt.Add(step.Timeout)
 	if !t.now.Before(deadline) {
 		t.rollBack(CauseInsufficientData, fmt.Sprintf("waited %s for %d analysis samples, got %d", step.Timeout, step.Count, t.state.Samples))
-		return nil
+		return false, nil
 	}
 	comparableSince := t.state.AckedAt
 	if step.Check == CheckLatency {
@@ -199,32 +181,32 @@ func (t *tick) analyze(ctx context.Context, step Analyze) error {
 			target = t.hitRateGapTarget()
 		}
 		t.waitUntil(earlier(next, deadline), target)
-		return nil
+		return false, nil
 	}
 	stable := t.snapshot.Deployments[t.state.Stable.Deployment]
 	canary := t.snapshot.Deployments[t.state.Canary.Deployment]
 	comparison, err := t.Metrics.Compare(ctx, stable.subject(), canary.subject(), t.spec.Window)
 	if err != nil {
-		return fmt.Errorf("compare versions: %w", err)
+		return false, fmt.Errorf("compare versions: %w", err)
 	}
 	t.state.LastSampleAt = t.now
 	t.recordShare(comparison)
 	t.waitUntil(t.now.Add(step.Interval), "the next analysis sample")
 
-	result, detail := evaluate(step.Check, t.spec, t.state.AppliedPercent, comparison)
+	result, detail := evaluate(step.Check, t.spec, t.state.layout().share(), comparison)
 	if result == verdictLowHitRate {
 		t.holdLowHitRate(step, comparison)
-		return nil
+		return false, nil
 	}
 	hadLowTraffic := t.state.Inconclusive > 0 && t.state.BelowStableSince.IsZero()
 	t.state.BelowStableSince = time.Time{}
 	if result == verdictInconclusive {
 		t.recordInconclusive(step, detail)
-		return nil
+		return false, nil
 	}
 	if hadLowTraffic {
 		t.endLowTraffic()
-		return nil
+		return false, nil
 	}
 	t.state.Inconclusive = 0
 	t.state.Samples++
@@ -236,11 +218,10 @@ func (t *tick) analyze(ctx context.Context, step Analyze) error {
 	case t.state.Failures > step.FailureLimit:
 		t.rollBack(CauseAnalysisFailed, detail)
 	case t.state.Samples >= step.Count:
-		message := fmt.Sprintf("check %s passed with %d of %d samples failed", step.Check, t.state.Failures, t.state.Samples)
-		t.enterStep(t.state.Step + 1)
-		t.decide("AnalysisPassed", message)
+		t.decide("AnalysisPassed", fmt.Sprintf("check %s passed with %d of %d samples failed", step.Check, t.state.Failures, t.state.Samples))
+		return true, nil
 	}
-	return nil
+	return false, nil
 }
 
 func (t *tick) holdLowHitRate(step Analyze, comparison Comparison) {
@@ -259,14 +240,14 @@ func (t *tick) hitRateGapTarget() string {
 }
 
 func (t *tick) recordShare(comparison Comparison) {
-	percent, last := t.state.AppliedPercent, t.state.ObservedShare
-	if !canJudgeShare(t.spec.Limits, percent, comparison) {
+	share, last := t.state.layout().share(), t.state.ObservedShare
+	if !canJudgeShare(t.spec.Limits, share, comparison) {
 		return
 	}
 	t.state.ObservedShare = &comparison.ObservedShare
-	reported := last != nil && shareDeviates(percent, *last)
-	if !reported && shareDeviates(percent, comparison.ObservedShare) {
-		t.warn("ShareDeviates", fmt.Sprintf("the canary got %.1f%% of the requests at a share of %d%%", 100*comparison.ObservedShare, percent))
+	reported := last != nil && shareDeviates(share, *last)
+	if !reported && shareDeviates(share, comparison.ObservedShare) {
+		t.warn("ShareDeviates", fmt.Sprintf("the canary got %s of the requests at a share of %s", formatShare(comparison.ObservedShare), formatShare(share)))
 	}
 }
 

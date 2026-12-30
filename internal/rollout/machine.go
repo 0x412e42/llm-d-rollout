@@ -2,6 +2,7 @@ package rollout
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -80,12 +81,10 @@ func (t *tick) run(ctx context.Context) error {
 		return t.prepare(ctx)
 	case PhaseProgressing:
 		return t.progress(ctx)
-	case PhaseScalingUp:
-		return t.scaleUp(ctx)
+	case PhasePromoting:
+		return t.promote(ctx)
 	case PhaseSwitching:
 		return t.switchTraffic(ctx)
-	case PhaseDraining:
-		return t.drain(ctx)
 	case PhaseRollingBack:
 		return t.finishRollback(ctx)
 	default:
@@ -93,26 +92,50 @@ func (t *tick) run(ctx context.Context) error {
 	}
 }
 
-// enforce re-applies labels and the traffic split on every tick, which covers
-// new pods, external edits, and work a restart interrupted.
+// enforce re-applies labels, the traffic split, and replicas on every tick, which
+// covers new pods, external edits, and work a restart interrupted.
 func (t *tick) enforce(ctx context.Context) error {
 	if t.state.Phase == PhaseRollingBack {
-		if err := t.applyShare(ctx); err != nil && !t.rollbackOverdue() {
-			return err
+		err := t.applyShare(ctx)
+		if t.rollbackOverdue() {
+			err = nil
 		}
-		return t.labelPods(ctx)
+		return errors.Join(err, t.labelPods(ctx), t.applyReplicas(ctx))
 	}
 	// A promoted canary must be labeled stable before its canary share is
 	// removed, or its traffic would return to the previous version.
 	if err := t.labelPods(ctx); err != nil {
 		return err
 	}
-	return t.applyShare(ctx)
+	if err := t.applyShare(ctx); err != nil {
+		return err
+	}
+	if t.state.Phase.abortable() {
+		return t.applyReplicas(ctx)
+	}
+	return nil
 }
 
 func (t *tick) applyShare(ctx context.Context) error {
-	if err := t.Router.SetShare(ctx, t.state.AppliedPercent); err != nil {
-		return fmt.Errorf("set canary share to %d%%: %w", t.state.AppliedPercent, err)
+	if t.state.Split == SplitPods {
+		if err := t.Router.SplitByPods(ctx); err != nil {
+			return fmt.Errorf("split traffic by pods: %w", err)
+		}
+		return nil
+	}
+	share := t.state.layout().share()
+	if err := t.Router.SetShare(ctx, share); err != nil {
+		return fmt.Errorf("set canary share to %s: %w", formatShare(share), err)
+	}
+	return nil
+}
+
+func (t *tick) applyReplicas(ctx context.Context) error {
+	if err := t.Workload.Scale(ctx, t.state.Stable.Deployment, t.state.StableReplicas); err != nil {
+		return fmt.Errorf("scale stable: %w", err)
+	}
+	if err := t.Workload.Scale(ctx, t.state.Canary.Deployment, t.state.CanaryReplicas); err != nil {
+		return fmt.Errorf("scale canary: %w", err)
 	}
 	return nil
 }
@@ -263,12 +286,12 @@ func (t *tick) idle(ctx context.Context) error {
 	case t.spec.Abort:
 		t.out.Message = "abort is set; clear it to start the rollout"
 	default:
-		t.startWithMetrics(ctx, stable, canary.revision())
+		t.startWithMetrics(ctx, stable, canary)
 	}
 	return nil
 }
 
-func (t *tick) startWithMetrics(ctx context.Context, stable Deployment, canary Revision) {
+func (t *tick) startWithMetrics(ctx context.Context, stable, canary Deployment) {
 	if err := t.Metrics.Check(ctx, stable.subject(), t.spec.Window); err != nil {
 		t.out.MetricsCheck = &MetricsCheck{Problem: err.Error()}
 		t.out.Message = "the rollout waits for metrics: " + err.Error()
@@ -278,15 +301,20 @@ func (t *tick) startWithMetrics(ctx context.Context, stable Deployment, canary R
 	t.start(stable, canary)
 }
 
-func (t *tick) start(stable Deployment, canary Revision) {
-	history := slices.DeleteFunc(t.state.History, func(r Revision) bool { return r.Deployment == canary.Deployment })
+func (t *tick) start(stable, canary Deployment) {
+	history := slices.DeleteFunc(t.state.History, func(r Revision) bool { return r.Deployment == canary.Name })
+	revision := canary.revision()
 	t.state = State{
 		Phase:         PhasePreparing,
 		Stable:        t.state.Stable,
-		Canary:        &canary,
+		Canary:        &revision,
 		History:       history,
 		StepsHash:     t.spec.stepsHash(),
 		StepStartedAt: t.now,
+
+		Split:          SplitPercent,
+		CanaryReplicas: min(canary.Replicas, 1),
+		StableReplicas: stable.Replicas,
 
 		StableInstances: stable.instances(),
 		DisruptedAt:     t.now,
@@ -328,50 +356,6 @@ func (t *tick) interruption() (cause RollbackCause, message string) {
 	}
 }
 
-func (t *tick) rollBack(cause RollbackCause, message string) {
-	t.state.Phase = PhaseRollingBack
-	t.state.StepStartedAt = t.now
-	t.state.AppliedPercent = 0
-	t.state.PausedAt = time.Time{}
-	t.state.DisruptedAt = time.Time{}
-	t.state.RouterRestartedAt = time.Time{}
-	t.state.Inconclusive = 0
-	t.state.BelowStableSince = time.Time{}
-	t.state.RollbackCause = cause
-	t.state.Reason = message
-	t.warn(string(cause), fmt.Sprintf("rolling back version %s: %s", t.state.Canary.Version, message))
-	t.out.RequeueAfter = immediately
-}
-
-func (t *tick) rollbackOverdue() bool {
-	return t.now.Sub(t.state.StepStartedAt) >= rollbackAckTimeout
-}
-
-func (t *tick) finishRollback(ctx context.Context) error {
-	acked, err := t.Router.VerifyShare(ctx, t.state.Canary.Version, 0)
-	switch {
-	case acked:
-	case t.rollbackOverdue():
-		t.warn("RollbackNotAcknowledged", fmt.Sprintf("the router did not confirm within %s that version %s gets no traffic; scaling it to zero anyway",
-			rollbackAckTimeout, t.state.Canary.Version))
-	case err != nil:
-		return fmt.Errorf("verify rollback: %w", err)
-	default:
-		t.wait("the router to stop sending traffic to the canary")
-		return nil
-	}
-	if err := t.Workload.Scale(ctx, t.state.Canary.Deployment, 0); err != nil {
-		return fmt.Errorf("scale down canary: %w", err)
-	}
-	t.state.Phase = PhaseRolledBack
-	if t.state.RollbackCause.Rejects() {
-		t.state.Rejected = t.state.Canary
-	}
-	t.warn("RolledBack", fmt.Sprintf("version %s is scaled to zero", t.state.Canary.Version))
-	t.out.RequeueAfter = immediately
-	return nil
-}
-
 func (t *tick) hold(ctx context.Context) (bool, error) {
 	if t.state.Phase.abortable() {
 		if err := t.detectDisruption(ctx); err != nil {
@@ -379,7 +363,7 @@ func (t *tick) hold(ctx context.Context) (bool, error) {
 		}
 		t.detectRouterRestart()
 	}
-	if t.spec.Paused && t.state.Phase.pausable() {
+	if t.spec.Paused && t.state.Phase.abortable() {
 		t.pause()
 		return true, nil
 	}

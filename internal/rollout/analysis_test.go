@@ -2,9 +2,9 @@ package rollout
 
 import "testing"
 
-func assertVerdict(t *testing.T, check Check, spec Spec, percent int, comparison Comparison, want verdict) {
+func assertVerdict(t *testing.T, check Check, spec Spec, share float64, comparison Comparison, want verdict) {
 	t.Helper()
-	if got, detail := evaluate(check, spec, percent, comparison); got != want {
+	if got, detail := evaluate(check, spec, share, comparison); got != want {
 		t.Errorf("verdict = %d (%s), want %d", got, detail, want)
 	}
 }
@@ -34,7 +34,7 @@ func TestHealthVerdict(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			test.comparison.Drawn = 1000
-			assertVerdict(t, CheckHealth, testSpec(), 10, test.comparison, test.want)
+			assertVerdict(t, CheckHealth, testSpec(), 0.1, test.comparison, test.want)
 		})
 	}
 }
@@ -44,20 +44,20 @@ func TestCanaryWithoutRequestsFailsOnlyWithEnoughTraffic(t *testing.T) {
 	stats := func(requests float64) Stats { return Stats{Requests: requests, ITL: &latency} }
 	tests := []struct {
 		name           string
-		percent        int
+		share          float64
 		stable, canary float64
 		want           verdict
 	}{
-		{"no_requests", 10, 200, 0, verdictFail},
-		{"no_requests_expected_yet", 10, 199, 0, verdictInconclusive},
-		{"no_requests_at_a_high_share", 95, 30, 0, verdictFail},
-		{"few_requests", 10, 1000, 1, verdictInconclusive},
-		{"no_traffic", 10, 0, 0, verdictInconclusive},
+		{"no_requests", 0.1, 200, 0, verdictFail},
+		{"no_requests_expected_yet", 0.1, 199, 0, verdictInconclusive},
+		{"no_requests_at_a_high_share", 0.95, 30, 0, verdictFail},
+		{"few_requests", 0.1, 1000, 1, verdictInconclusive},
+		{"no_traffic", 0.1, 0, 0, verdictInconclusive},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			comparison := Comparison{Stable: stats(test.stable), Canary: stats(test.canary), Drawn: test.stable + test.canary}
-			assertVerdict(t, CheckHealth, testSpec(), test.percent, comparison, test.want)
+			assertVerdict(t, CheckHealth, testSpec(), test.share, comparison, test.want)
 		})
 	}
 }
@@ -99,13 +99,13 @@ func TestLatencyVerdict(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			assertVerdict(t, CheckLatency, testSpec(), 50, Comparison{Stable: test.stable, Canary: test.canary, Drawn: 400}, test.want)
+			assertVerdict(t, CheckLatency, testSpec(), 0.5, Comparison{Stable: test.stable, Canary: test.canary, Drawn: 400}, test.want)
 		})
 	}
 	t.Run("slow_and_no_hit_rate_in_the_profile", func(t *testing.T) {
 		spec := testSpec()
 		spec.Profile.HitRate = false
 		comparison := Comparison{Stable: stats(nil, hit, miss), Canary: stats(nil, miss, miss), Drawn: 400}
-		assertVerdict(t, CheckLatency, spec, 50, comparison, verdictFail)
+		assertVerdict(t, CheckLatency, spec, 0.5, comparison, verdictFail)
 	})
 }

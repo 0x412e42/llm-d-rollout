@@ -54,8 +54,10 @@ func adapter(objects ...client.Object) Deployments {
 }
 
 func TestSnapshotAssignsPodsByVersion(t *testing.T) {
+	evicted := pod("evicted", "1", "stable")
+	evicted.Status.Phase = corev1.PodFailed
 	d := adapter(deployment("v1", "1", nil), deployment("v2", "2", nil),
-		pod("a", "1", "stable"), pod("b", "2", "pending"), pod("c", "3", ""))
+		pod("a", "1", "stable"), pod("b", "2", "pending"), pod("c", "3", ""), evicted)
 	snapshot, err := d.Snapshot(context.Background())
 	if err != nil {
 		t.Fatal(err)

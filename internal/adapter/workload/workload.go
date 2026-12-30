@@ -98,7 +98,13 @@ func (d Deployments) pods(ctx context.Context, selector labels.Selector) ([]core
 	if err := d.Client.List(ctx, &pods, client.InNamespace(d.Namespace), client.MatchingLabelsSelector{Selector: selector}); err != nil {
 		return nil, fmt.Errorf("list pods with labels %s: %w", selector, err)
 	}
-	return pods.Items, nil
+	return slices.DeleteFunc(pods.Items, hasFinished), nil
+}
+
+// hasFinished finds pods, such as evicted ones, that their Deployment has already
+// replaced.
+func hasFinished(pod corev1.Pod) bool {
+	return pod.Status.Phase == corev1.PodFailed || pod.Status.Phase == corev1.PodSucceeded
 }
 
 func selectorOf(deployment *appsv1.Deployment) (labels.Selector, error) {

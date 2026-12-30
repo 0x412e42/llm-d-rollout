@@ -120,32 +120,31 @@ func nameOf(screener *yaml.Node) string {
 }
 
 // setSplit edits only the classes a rollout owns and reports whether anything
-// changed. Stable stays unlisted: a listed stable class would not take over
-// the share of a canary that has no Ready pod.
-func (d *document) setSplit(labelKey string, classes map[rollout.Class]string, canaryPercent int) bool {
-	canary, old, pending := classes[rollout.ClassCanary], classes[rollout.ClassOld], classes[rollout.ClassPending]
-	stable := classes[rollout.ClassStable]
-	want := map[string]int{canary: canaryPercent, old: 0, pending: 0}
+// changed. A class missing from percents is unlisted. Stable always is: a listed
+// stable class would not take over the share of a canary that has no Ready pod.
+func (d *document) setSplit(labelKey string, classes map[rollout.Class]string, percents map[rollout.Class]float64) bool {
 	split := d.screener.split
-	if split.LabelKey == labelKey && matches(split.Percent, want, stable) {
+	if split.LabelKey == labelKey && matches(split.Percent, classes, percents) {
 		return false
 	}
 	node := ensureMap(d.screener.gating, "trafficSplit")
 	setScalar(node, "labelKey", "!!str", labelKey)
 	percent := ensureMap(node, "percent")
-	remove(percent, stable)
-	for _, class := range []string{canary, old, pending} {
-		setScalar(percent, class, "!!int", strconv.Itoa(want[class]))
+	for _, class := range []rollout.Class{rollout.ClassStable, rollout.ClassCanary, rollout.ClassOld, rollout.ClassPending} {
+		if value, listed := percents[class]; listed {
+			setScalar(percent, classes[class], "", strconv.FormatFloat(value, 'f', -1, 64))
+		} else {
+			remove(percent, classes[class])
+		}
 	}
 	return true
 }
 
-func matches(percent map[string]float64, want map[string]int, stable string) bool {
-	if _, listed := percent[stable]; listed {
-		return false
-	}
-	for class, value := range want {
-		if current, listed := percent[class]; !listed || current != float64(value) {
+func matches(current map[string]float64, classes map[rollout.Class]string, percents map[rollout.Class]float64) bool {
+	for class, name := range classes {
+		value, listed := current[name]
+		want, wanted := percents[class]
+		if listed != wanted || value != want {
 			return false
 		}
 	}

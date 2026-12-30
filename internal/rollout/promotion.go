@@ -6,51 +6,31 @@ import (
 	"slices"
 )
 
-// scaleUp runs before the switch: the canary may still have the replicas of a
-// small share and would not survive taking all traffic.
-func (t *tick) scaleUp(ctx context.Context) error {
-	canary := t.snapshot.Deployments[t.state.Canary.Deployment]
-	if err := t.Workload.Scale(ctx, canary.Name, t.spec.StableReplicas); err != nil {
-		return fmt.Errorf("scale up canary: %w", err)
-	}
-	if ready := canary.ready(ClassCanary); ready < t.spec.StableReplicas {
-		t.waitForProgress(CauseProgressTimeout, fmt.Sprintf("canary pods: %d of %d ready", ready, t.spec.StableReplicas))
-		return nil
+func (t *tick) promote(ctx context.Context) error {
+	done, err := t.moveTo(ctx, t.spec.layoutFor(100))
+	if !done || err != nil {
+		return err
 	}
 	t.state.Phase = PhaseSwitching
 	t.state.Previous = t.state.Stable
 	t.state.Stable = t.state.Canary
 	t.state.Canary = nil
-	t.state.AppliedPercent = 0
+	t.state.setLayout(layout{split: SplitPercent, stable: t.state.CanaryReplicas})
 	t.state.ObservedShare = nil
 	t.decide("TrafficSwitched", fmt.Sprintf("version %s becomes stable", t.state.Stable.Version))
 	return nil
 }
 
 func (t *tick) switchTraffic(ctx context.Context) error {
-	acked, err := t.Router.VerifyShare(ctx, t.state.Previous.Version, 0)
+	acked, err := t.Router.VerifyShare(ctx, t.state.Stable.Version, 1)
 	if err != nil {
 		return fmt.Errorf("verify switch: %w", err)
 	}
 	if !acked {
-		t.wait("the router to stop sending traffic to the previous version")
-		return nil
-	}
-	t.state.Phase = PhaseDraining
-	t.state.SwitchedAt = t.now
-	t.out.RequeueAfter = immediately
-	return nil
-}
-
-func (t *tick) drain(ctx context.Context) error {
-	if end := t.state.SwitchedAt.Add(t.spec.ScaleDownDelay); t.now.Before(end) {
-		t.waitUntil(end, "the scale-down delay")
+		t.wait("the router to send all traffic to the new version")
 		return nil
 	}
 	previous := *t.state.Previous
-	if err := t.Workload.Scale(ctx, previous.Deployment, 0); err != nil {
-		return fmt.Errorf("scale down previous version: %w", err)
-	}
 	t.state = State{
 		Phase:   PhaseStable,
 		Stable:  t.state.Stable,

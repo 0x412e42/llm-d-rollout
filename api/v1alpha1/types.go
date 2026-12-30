@@ -40,7 +40,8 @@ type InferenceCanarySpec struct {
 
 	Canary CanaryReference `json:"canary"`
 
-	// StableReplicas is the size of a promoted version.
+	// StableReplicas is the number of pods of both versions together. During a
+	// rollout, canary pods replace stable pods one at a time.
 	// +kubebuilder:validation:Minimum=1
 	StableReplicas int32 `json:"stableReplicas"`
 
@@ -53,6 +54,9 @@ type InferenceCanarySpec struct {
 
 	// +kubebuilder:default={}
 	Analysis Analysis `json:"analysis,omitempty"`
+
+	// +kubebuilder:default={}
+	Replacement Replacement `json:"replacement,omitempty"`
 
 	// +kubebuilder:default={}
 	Promotion Promotion `json:"promotion,omitempty"`
@@ -142,16 +146,15 @@ type DeploymentReference struct {
 
 // Step is one action. Steps run in order.
 // +kubebuilder:validation:XValidation:rule="[has(self.setWeight), has(self.waitFor), has(self.analyze)].exists_one(s, s)",message="exactly one of setWeight, waitFor, analyze is required"
-// +kubebuilder:validation:XValidation:rule="has(self.setWeight) == has(self.canaryReplicas)",message="setWeight and canaryReplicas go together"
 type Step struct {
-	// SetWeight is the canary's percent of traffic.
+	// SetWeight is the canary's percent of traffic. From one pod's share upwards,
+	// the canary gets that percent of stableReplicas, rounded up, and the share its
+	// pods have. Below, one canary pod gets exactly this percent.
 	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:validation:Maximum=100
-	SetWeight *int32 `json:"setWeight,omitempty"`
-	// +kubebuilder:validation:Minimum=0
-	CanaryReplicas *int32   `json:"canaryReplicas,omitempty"`
-	WaitFor        *WaitFor `json:"waitFor,omitempty"`
-	Analyze        *Analyze `json:"analyze,omitempty"`
+	SetWeight *int32   `json:"setWeight,omitempty"`
+	WaitFor   *WaitFor `json:"waitFor,omitempty"`
+	Analyze   *Analyze `json:"analyze,omitempty"`
 }
 
 type WaitFor struct {
@@ -180,7 +183,11 @@ type Analyze struct {
 	// than analysis.maxHitRateGapPoints below stable.
 	// +kubebuilder:validation:Enum=Health;Latency
 	// +kubebuilder:default=Health
-	Check string `json:"check,omitempty"`
+	Check    string `json:"check,omitempty"`
+	Sampling `json:",inline"`
+}
+
+type Sampling struct {
 	// +kubebuilder:default="30s"
 	// +optional
 	Interval metav1.Duration `json:"interval,omitzero"`
@@ -252,10 +259,27 @@ type Analysis struct {
 	WarmUpTolerancePercent *int32 `json:"warmUpTolerancePercent,omitempty"`
 }
 
+// Replacement covers replacing stable pods by canary pods, one at a time.
+type Replacement struct {
+	// MaxSurge is how many pods may run above stableReplicas. With 1, a stable pod
+	// leaves once the new canary pod is Ready. With 0, it leaves first, and one pod
+	// less serves until the canary pod is Ready.
+	// +kubebuilder:default=1
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=1
+	MaxSurge *int32 `json:"maxSurge,omitempty"`
+	// WarmUpTimeout bounds the wait for a plateau of the canary's hit rate between
+	// two replacements. After it, the rollout continues with a warning.
+	// +kubebuilder:default="10m"
+	// +optional
+	WarmUpTimeout metav1.Duration `json:"warmUpTimeout,omitzero"`
+	// HealthCheck runs check Health between two replacements.
+	// +kubebuilder:default={interval: "15s", count: 3}
+	// +optional
+	HealthCheck Sampling `json:"healthCheck,omitzero"`
+}
+
 type Promotion struct {
-	// ScaleDownDelay keeps the replaced version running without traffic.
-	// +kubebuilder:default="5m"
-	ScaleDownDelay *metav1.Duration `json:"scaleDownDelay,omitempty"`
 	// KeepHistory is how many replaced Deployments to keep at zero replicas;
 	// older ones are deleted. Unset never deletes.
 	// +kubebuilder:validation:Minimum=0
@@ -290,9 +314,20 @@ type InferenceCanaryStatus struct {
 	Rejected *RevisionStatus  `json:"rejected,omitempty"`
 	History  []RevisionStatus `json:"history,omitempty"`
 
-	CurrentStep    int32  `json:"currentStep"`
-	StepsHash      string `json:"stepsHash,omitempty"`
-	AppliedPercent int32  `json:"appliedPercent"`
+	CurrentStep int32  `json:"currentStep"`
+	StepsHash   string `json:"stepsHash,omitempty"`
+	// AppliedPercent is the canary's share that was set, rounded.
+	AppliedPercent int32 `json:"appliedPercent"`
+	// TrafficSplit is Percent while the canary has a fixed percent, Pods while the
+	// router splits by Ready pods, and Handover between the two.
+	TrafficSplit string `json:"trafficSplit,omitempty"`
+	// CanaryReplicas and StableReplicas are what the controller scales to.
+	CanaryReplicas int32 `json:"canaryReplicas,omitempty"`
+	StableReplicas int32 `json:"stableReplicas,omitempty"`
+	// Replacement is Unchecked if no analysis has passed since the last change of
+	// the pods or the share, and WarmingUp or Checking while the check between two
+	// replacements runs.
+	Replacement string `json:"replacement,omitempty"`
 	// ObservedShare is the canary's fraction of requests, before overflow, in the
 	// last sample with enough of them. It is a diagnostic: with affinity it
 	// depends on the keys and may stay away from appliedPercent.
@@ -308,7 +343,6 @@ type InferenceCanaryStatus struct {
 	StepStartedAt       *metav1.Time `json:"stepStartedAt,omitempty"`
 	ShareAcknowledgedAt *metav1.Time `json:"shareAcknowledgedAt,omitempty"`
 	WarmedAt            *metav1.Time `json:"warmedAt,omitempty"`
-	SwitchedAt          *metav1.Time `json:"switchedAt,omitempty"`
 	PausedAt            *metav1.Time `json:"pausedAt,omitempty"`
 
 	// StableInstances are the stable pods known so far. Any other one is cold

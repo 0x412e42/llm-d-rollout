@@ -16,7 +16,6 @@ import (
 
 func newCanary() *v1alpha1.InferenceCanary {
 	seconds := func(count int) metav1.Duration { return metav1.Duration{Duration: time.Duration(count) * time.Second} }
-	percent, replicas := int32(20), int32(1)
 	return &v1alpha1.InferenceCanary{
 		ObjectMeta: metav1.ObjectMeta{Name: testkube.CanaryName},
 		Spec: v1alpha1.InferenceCanarySpec{
@@ -25,12 +24,12 @@ func newCanary() *v1alpha1.InferenceCanary {
 			Canary:         v1alpha1.CanaryReference{DeploymentRef: v1alpha1.DeploymentReference{Name: "v1"}},
 			StableReplicas: 2,
 			Steps: []v1alpha1.Step{
-				{SetWeight: &percent, CanaryReplicas: &replicas},
+				{SetWeight: new(int32(20))},
 				{WaitFor: &v1alpha1.WaitFor{Interval: seconds(1), Timeout: seconds(60)}},
-				{Analyze: &v1alpha1.Analyze{Check: "Latency", Interval: seconds(1), Count: 3}},
+				{Analyze: &v1alpha1.Analyze{Check: "Latency", Sampling: v1alpha1.Sampling{Interval: seconds(1), Count: 3}}},
 			},
-			Analysis:  v1alpha1.Analysis{Window: seconds(1)},
-			Promotion: v1alpha1.Promotion{ScaleDownDelay: new(seconds(5))},
+			Analysis:    v1alpha1.Analysis{Window: seconds(1)},
+			Replacement: v1alpha1.Replacement{HealthCheck: v1alpha1.Sampling{Interval: seconds(1), Count: 3}},
 		},
 	}
 }
@@ -55,9 +54,9 @@ func TestPromotionSurvivesAKilledController(t *testing.T) {
 	c := startController(t, p)
 	startRollout(p, newCanary())
 
-	p.WaitForPhase(time.Minute, "ScalingUp", "Switching", "Draining")
+	p.WaitForStatus(time.Minute, func(s v1alpha1.InferenceCanaryStatus) bool { return s.Replacement == "WarmingUp" })
 	c.kill()
-	p.AssertReplicas(map[string]int32{"v1": 2})
+	p.AssertReplicas(map[string]int32{"v1": 1, "v2": 1})
 	c.start()
 
 	waitForPromotion(p)

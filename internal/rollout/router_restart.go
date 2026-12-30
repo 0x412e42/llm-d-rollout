@@ -54,7 +54,7 @@ func (t *tick) waitForWarmRouter(ctx context.Context) error {
 
 func (t *tick) hitRatesSettled(ctx context.Context) (bool, error) {
 	serving := []*Revision{t.state.Canary}
-	if t.state.AppliedPercent < 100 {
+	if t.state.layout().share() < 1 {
 		serving = append(serving, t.state.Stable)
 	}
 	for _, revision := range serving {
@@ -70,6 +70,6 @@ func (t *tick) endRouterRestart() {
 	t.out.RouterCold = false
 	t.state.RouterRestartedAt = time.Time{}
 	t.state.StableSince = t.now
-	t.enterStep(t.state.Step)
+	t.restartStep()
 	t.decideWarm("RouterWarm", "the hit rates settled after the router restarted; repeating the current check")
 }

@@ -5,7 +5,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -18,6 +20,11 @@ const (
 
 var start = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 
+type split struct {
+	byPods bool
+	share  float64
+}
+
 // pool simulates the router, the model servers, and Prometheus.
 type pool struct {
 	t           *testing.T
@@ -25,17 +32,25 @@ type pool struct {
 	deployments map[string]*Deployment
 	nextPod     int
 
-	written   int
+	written   split
 	writtenAt time.Time
-	loaded    int
+	loaded    split
 	routerUp  bool
+	// startedAt is when each pod started with a cold cache.
+	startedAt map[string]time.Time
+	stoppedAt map[string]time.Time
+	// startDelay and stopDelay are how long pods take to become Ready and to stop.
+	startDelay time.Duration
+	stopDelay  time.Duration
+	// capacity limits the running pods if there is a startDelay.
+	capacity int
 
 	canaryITL    float64
 	canaryErrors float64
 	canaryTTFT   float64
 	requests     float64
 	neverWarm    bool
-	compared     []int
+	compared     []float64
 	deleted      []string
 	protected    map[string]Protection
 	effectErr    error
@@ -59,7 +74,7 @@ type pool struct {
 
 func newPool(t *testing.T) *pool {
 	p := &pool{t: t, now: start, routerUp: true, router: []Pod{{Instance: Instance{Name: "epp", UID: "epp"}, Ready: true}}, canaryITL: 0.01, canaryTTFT: 0.1, requests: 100,
-		protected: map[string]Protection{}, coldSince: map[string]time.Time{}, restartedHitRate: warmHitRate, canaryHitRate: warmHitRate, deployments: map[string]*Deployment{
+		startedAt: map[string]time.Time{}, stoppedAt: map[string]time.Time{}, protected: map[string]Protection{}, coldSince: map[string]time.Time{}, restartedHitRate: warmHitRate, canaryHitRate: warmHitRate, deployments: map[string]*Deployment{
 			"v1": {Name: "v1", Version: "1", Replicas: 3},
 			"v2": {Name: "v2", Version: "2"},
 		}}
@@ -72,17 +87,66 @@ func (p *pool) settle() {
 		p.loaded = p.written
 	}
 	for _, d := range p.deployments {
-		for len(d.Pods) < d.Replicas {
-			p.nextPod++
-			name := fmt.Sprintf("%s-%d", d.Name, p.nextPod)
-			d.Pods = append(d.Pods, Pod{Instance: Instance{Name: name, UID: name}, Class: ClassPending, Ready: true})
+		p.resize(d)
+	}
+	p.startPods()
+}
+
+func (p *pool) resize(d *Deployment) {
+	d.Pods = slices.DeleteFunc(d.Pods, func(pod Pod) bool {
+		stopped, stopping := p.stoppedAt[pod.Name]
+		return stopping && p.now.Sub(stopped) >= p.stopDelay
+	})
+	running := 0
+	for i, pod := range d.Pods {
+		if _, stopping := p.stoppedAt[pod.Name]; stopping {
+			continue
 		}
+		running++
+		if running > d.Replicas {
+			p.stoppedAt[pod.Name] = p.now
+			d.Pods[i].Ready = false
+		}
+	}
+	if p.stopDelay == 0 && len(d.Pods) > d.Replicas {
 		d.Pods = d.Pods[:d.Replicas]
+	}
+	for ; running < d.Replicas; running++ {
+		p.nextPod++
+		name := fmt.Sprintf("%s-%d", d.Name, p.nextPod)
+		d.Pods = append(d.Pods, Pod{Instance: Instance{Name: name, UID: name}, Class: ClassPending, Ready: p.startDelay == 0})
+		p.startedAt[name] = p.now
 	}
 }
 
-// share mirrors the screener: the canary class gets the loaded percent, old and
-// pending get nothing, and the stable class shares the rest by pod count.
+// startPods makes pods Ready after the start delay, if the cluster has room.
+func (p *pool) startPods() {
+	if p.startDelay == 0 {
+		return
+	}
+	occupied := 0
+	for _, d := range p.deployments {
+		for _, pod := range d.Pods {
+			if _, stopping := p.stoppedAt[pod.Name]; stopping || pod.Ready {
+				occupied++
+			}
+		}
+	}
+	for _, d := range p.deployments {
+		for i, pod := range d.Pods {
+			_, stopping := p.stoppedAt[pod.Name]
+			if stopping || pod.Ready || occupied >= p.capacity || p.now.Sub(p.startedAt[pod.Name]) < p.startDelay {
+				continue
+			}
+			d.Pods[i].Ready = true
+			occupied++
+		}
+	}
+}
+
+// share mirrors the screener: a listed canary class gets the loaded share, old and
+// pending get nothing, and the unlisted classes share the rest by pod count.
+// Without unlisted pods, that rest is lost.
 func (p *pool) share(name string) float64 {
 	canaryPods, stablePods := 0, 0
 	for _, d := range p.deployments {
@@ -90,8 +154,14 @@ func (p *pool) share(name string) float64 {
 		stablePods += d.ready(ClassStable)
 	}
 	canaryShare := 0.0
-	if canaryPods > 0 {
-		canaryShare = float64(p.loaded) / 100
+	switch {
+	case canaryPods == 0:
+	case p.loaded.byPods:
+		canaryShare = float64(canaryPods) / float64(canaryPods+stablePods)
+	case stablePods == 0 && p.loaded.share < 1:
+		return 0
+	default:
+		canaryShare = p.loaded.share
 	}
 	d, share := p.deployments[name], 0.0
 	if d == nil {
@@ -106,20 +176,28 @@ func (p *pool) share(name string) float64 {
 	return share
 }
 
-func (p *pool) SetShare(_ context.Context, percent int) error {
-	if p.written != percent {
-		p.written, p.writtenAt = percent, p.now
+func (p *pool) SetShare(_ context.Context, share float64) error {
+	return p.write(split{share: share})
+}
+
+func (p *pool) SplitByPods(context.Context) error {
+	return p.write(split{byPods: true})
+}
+
+func (p *pool) write(split split) error {
+	if p.written != split {
+		p.written, p.writtenAt = split, p.now
 	}
 	return errors.Join(p.effectErr, p.routerErr)
 }
 
-func (p *pool) VerifyShare(_ context.Context, version string, percent int) (bool, error) {
+func (p *pool) VerifyShare(_ context.Context, version string, share float64) (bool, error) {
 	for name, d := range p.deployments {
 		if d.Version == version {
-			return p.routerErr == nil && p.share(name) == float64(percent)/100, p.routerErr
+			return p.routerErr == nil && math.Abs(p.share(name)-share) < 1e-6, p.routerErr
 		}
 	}
-	return p.routerErr == nil && percent == 0, p.routerErr
+	return p.routerErr == nil && share == 0, p.routerErr
 }
 
 func (p *pool) Snapshot(context.Context) (Snapshot, error) {
@@ -133,7 +211,7 @@ func (p *pool) Snapshot(context.Context) (Snapshot, error) {
 }
 
 func (p *pool) Scale(_ context.Context, name string, replicas int) error {
-	if replicas == 0 && p.share(name) > 0 && p.now.Sub(p.writtenAt) < rollbackAckTimeout-time.Second {
+	if replicas == 0 && !p.loaded.byPods && p.share(name) > 0 && p.now.Sub(p.writtenAt) < rollbackAckTimeout-time.Second {
 		p.t.Errorf("%s scaled to zero while it still has share %.2f", name, p.share(name))
 	}
 	if d := p.deployments[name]; d != nil {
@@ -191,10 +269,10 @@ func (p *pool) Check(context.Context, Subject, time.Duration) error {
 }
 
 func (p *pool) Compare(_ context.Context, stable, canary Subject, _ time.Duration) (Comparison, error) {
-	if p.loaded != p.written {
+	if p.loaded != p.written && !p.loaded.byPods && !p.written.byPods {
 		p.t.Error("analysis ran before the router loaded the share")
 	}
-	p.compared = append(p.compared, p.loaded)
+	p.compared = append(p.compared, p.share("v2"))
 	stableITL, stableTTFT, canaryTTFT := 0.01, 0.1, 0.9
 	if p.now.Sub(p.writtenAt) > warmUpTime && p.now.Sub(p.routerColdSince) > warmUpTime {
 		canaryTTFT = p.canaryTTFT
@@ -203,7 +281,7 @@ func (p *pool) Compare(_ context.Context, stable, canary Subject, _ time.Duratio
 		Stable:        Stats{Requests: p.requests, HitRate: p.observedHitRate(p.averageHitRate(stable, p.now)), ITL: &stableITL, TTFT: &stableTTFT, TTFTP99: &stableTTFT},
 		Canary:        Stats{Requests: p.requests, HitRate: p.observedHitRate(p.averageHitRate(canary, p.now)), ErrorRate: p.canaryErrors, ITL: &p.canaryITL, TTFT: &canaryTTFT, TTFTP99: &canaryTTFT},
 		Drawn:         10 * p.requests,
-		ObservedShare: cmp.Or(p.observedShare, float64(p.loaded)/100),
+		ObservedShare: cmp.Or(p.observedShare, p.share("v2")),
 		OverflowRate:  p.overflowRate,
 	}, nil
 }
@@ -249,7 +327,11 @@ func (p *pool) hitRate(pod string, at time.Time) float64 {
 		indexed = warmed(p.routerColdSince)
 	}
 	if p.classOf(pod) == ClassCanary {
-		return p.canaryHitRate * warmed(p.writtenAt) * indexed
+		since := p.startedAt[pod]
+		if !p.loaded.byPods && p.writtenAt.After(since) {
+			since = p.writtenAt
+		}
+		return p.canaryHitRate * warmed(since) * indexed
 	}
 	if since, restarted := p.coldSince[pod]; restarted && at.After(since) {
 		return p.restartedHitRate * warmed(since) * indexed
@@ -262,15 +344,18 @@ func testSpec() Spec {
 		CanaryDeployment: "v2",
 		StableReplicas:   3,
 		Steps: []Step{
-			{SetWeight: &SetWeight{Percent: 10, CanaryReplicas: 1}},
+			{SetWeight: new(10)},
 			{Analyze: &Analyze{Check: CheckHealth, Interval: 30 * time.Second, Count: 3, FailureLimit: 1, Timeout: time.Hour}},
 			{WarmUp: &WarmUp{Interval: 15 * time.Second, Timeout: 15 * time.Minute, MinHitRatePercent: 80}},
 			{Analyze: &Analyze{Check: CheckLatency, Interval: 30 * time.Second, Count: 3, Timeout: time.Hour}},
-			{SetWeight: &SetWeight{Percent: 50, CanaryReplicas: 2}},
+			{SetWeight: new(50)},
 			{WarmUp: &WarmUp{Interval: 15 * time.Second, Timeout: 15 * time.Minute, MinHitRatePercent: 80}},
 			{Analyze: &Analyze{Check: CheckLatency, Interval: 30 * time.Second, Count: 3, Timeout: time.Hour}},
 		},
-		ScaleDownDelay:    5 * time.Minute,
+		Replacement: Replacement{
+			MaxSurge: 1, WarmUpTimeout: 10 * time.Minute,
+			HealthCheck: Analyze{Check: CheckHealth, Interval: 15 * time.Second, Count: 3, FailureLimit: 1, Timeout: time.Hour},
+		},
 		ProgressTimeout:   10 * time.Minute,
 		DisruptionTimeout: 6 * time.Hour,
 		Window:            time.Minute,
@@ -333,8 +418,8 @@ func TestHealthyColdCanaryIsPromoted(t *testing.T) {
 	if slices.Contains(r.events, "AnalysisSampleFailed") {
 		t.Errorf("a cold cache failed analysis: %v", r.events)
 	}
-	if !slices.Contains(r.pool.compared, 10) || !slices.Contains(r.pool.compared, 50) {
-		t.Errorf("analysis covered shares %v, want 10 and 50", r.pool.compared)
+	if !slices.Contains(r.pool.compared, 0.1) || !slices.Contains(r.pool.compared, 2.0/3) {
+		t.Errorf("analysis covered shares %v, want 0.1 and 2/3", r.pool.compared)
 	}
 	r.tick()
 	if got := r.pool.deployments["v1"].Replicas; got != 0 {
@@ -354,7 +439,7 @@ func TestDegradedCanaryIsRolledBack(t *testing.T) {
 	for name, degrade := range tests {
 		t.Run(name, func(t *testing.T) {
 			r := &run{pool: newPool(t), spec: testSpec()}
-			r.until(func(s State) bool { return s.AppliedPercent == 50 && s.Step == 5 })
+			r.until(func(s State) bool { return s.Step == 5 })
 			degrade(r.pool)
 			r.until(inPhase(PhaseRolledBack))
 			r.pool.settle()
@@ -404,11 +489,11 @@ func TestCanaryIsFullSizeBeforeTheSwitch(t *testing.T) {
 
 func TestPendingPodsGetNoTraffic(t *testing.T) {
 	r := &run{pool: newPool(t), spec: testSpec()}
-	r.pool.deployments["v2"].Replicas = 2
+	r.pool.deployments["v2"].Replicas = 1
 	r.until(inPhase(PhasePreparing))
 	outcome := r.tick()
-	if outcome.UnlabeledPods != 2 {
-		t.Errorf("unlabeled pods = %d, want 2", outcome.UnlabeledPods)
+	if outcome.UnlabeledPods != 1 {
+		t.Errorf("unlabeled pods = %d, want 1", outcome.UnlabeledPods)
 	}
 	if got := r.pool.share("v2"); got != 0 {
 		t.Errorf("canary share before the router is ready = %v, want 0", got)
@@ -424,7 +509,7 @@ func TestRollbackTriggers(t *testing.T) {
 	}{
 		{"abort", PhaseProgressing, func(r *run) { r.spec.Abort = true }, CauseAborted},
 		{"abort_with_broken_spec", PhaseProgressing, func(r *run) { r.spec.Abort, r.spec.StableReplicas = true, 0 }, CauseAborted},
-		{"abort_while_scaling_up", PhaseScalingUp, func(r *run) { r.spec.Abort = true }, CauseAborted},
+		{"abort_while_promoting", PhasePromoting, func(r *run) { r.spec.Abort = true }, CauseAborted},
 		{"new_canary", PhaseProgressing, func(r *run) { r.spec.CanaryDeployment = "v3" }, CauseSuperseded},
 		{"canary_template_changed", PhaseProgressing, func(r *run) { r.pool.deployments["v2"].Version = "2b" }, CauseSuperseded},
 		{"canary_deleted", PhaseProgressing, func(r *run) { delete(r.pool.deployments, "v2") }, CauseCanaryMissing},
@@ -445,7 +530,7 @@ func TestRollbackTriggers(t *testing.T) {
 
 func TestAbortAfterTheSwitchDoesNotUndoIt(t *testing.T) {
 	r := &run{pool: newPool(t), spec: testSpec()}
-	r.until(inPhase(PhaseDraining))
+	r.until(inPhase(PhaseSwitching))
 	r.spec.Abort = true
 	r.until(promoted)
 }
@@ -777,12 +862,12 @@ func TestHeldCanaryContinuesOnceItReachesTheHitRateOfStable(t *testing.T) {
 func TestLowCanaryHitRateIsAccepted(t *testing.T) {
 	tests := map[string][]Step{
 		"above_the_limit": {
-			{SetWeight: &SetWeight{Percent: 10, CanaryReplicas: 1}},
+			{SetWeight: new(10)},
 			{WarmUp: &WarmUp{Interval: 15 * time.Second, Timeout: 15 * time.Minute, MinHitRatePercent: 30}},
 			{Analyze: &Analyze{Check: CheckLatency, Interval: 30 * time.Second, Count: 3, Timeout: time.Hour}},
 		},
 		"no_stable_traffic_to_compare_with": {
-			{SetWeight: &SetWeight{Percent: 100, CanaryReplicas: 3}},
+			{SetWeight: new(100)},
 			{WarmUp: &WarmUp{Interval: 15 * time.Second, Timeout: 15 * time.Minute, MinHitRatePercent: 80}},
 		},
 	}
@@ -994,16 +1079,6 @@ func TestPauseStopsTheTimeoutOfALowHitRate(t *testing.T) {
 	r.until(promoted)
 }
 
-func TestFewerStablePodsAreNoDisruption(t *testing.T) {
-	r := &run{pool: newPool(t), spec: testSpec()}
-	r.until(func(s State) bool { return s.Step == 3 })
-	r.pool.deployments["v1"].Replicas = 2
-	r.until(promoted)
-	if slices.Contains(r.events, "StableDisrupted") {
-		t.Error("a removed pod counts as a cold one")
-	}
-}
-
 func TestProtectionFollowsTheRollout(t *testing.T) {
 	r := &run{pool: newPool(t), spec: testSpec()}
 	assert := func(v1, v2 Protection) {
@@ -1018,7 +1093,7 @@ func TestProtectionFollowsTheRollout(t *testing.T) {
 	assert(all, none)
 	r.until(inPhase(PhaseProgressing))
 	assert(all, template)
-	r.until(inPhase(PhaseDraining))
+	r.until(inPhase(PhaseSwitching))
 	assert(template, all)
 	r.until(promoted)
 	assert(none, all)
@@ -1054,7 +1129,7 @@ func countOf(events []string, reason string) int {
 func TestChangedStepsRestart(t *testing.T) {
 	r := &run{pool: newPool(t), spec: testSpec()}
 	r.until(func(s State) bool { return s.Step == 4 })
-	r.spec.Steps[0].SetWeight.Percent = 5
+	*r.spec.Steps[0].SetWeight = 5
 	r.until(func(s State) bool { return s.AppliedPercent == 5 })
 	r.until(promoted)
 }
@@ -1098,7 +1173,7 @@ func TestAmbiguousStableIsNotAdopted(t *testing.T) {
 }
 
 func TestSpecValidation(t *testing.T) {
-	weight := func(percent int) Step { return Step{SetWeight: &SetWeight{Percent: percent, CanaryReplicas: 1}} }
+	weight := func(percent int) Step { return Step{SetWeight: &percent} }
 	analyze := func(check Check) Step { return Step{Analyze: &Analyze{Check: check, Count: 3, Timeout: time.Hour}} }
 	warm := Step{WarmUp: &WarmUp{Timeout: 10 * time.Minute}}
 	tests := []struct {
@@ -1126,12 +1201,32 @@ func TestSpecValidation(t *testing.T) {
 	}
 }
 
+func TestReplacementValidation(t *testing.T) {
+	tests := map[string]struct {
+		change func(*Spec)
+		want   string
+	}{
+		"no_pod_left_to_serve":             {func(s *Spec) { s.StableReplicas, s.Replacement.MaxSurge = 1, 0 }, "maxSurge 0"},
+		"timeout_shorter_than_a_plateau":   {func(s *Spec) { s.Replacement.WarmUpTimeout = time.Minute }, "warmUpTimeout"},
+		"timeout_shorter_than_the_samples": {func(s *Spec) { s.Replacement.HealthCheck.Timeout = time.Minute }, "healthCheck.timeout"},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			spec := testSpec()
+			test.change(&spec)
+			if err := spec.Validate(); err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Errorf("Validate() = %v, want an error about %s", err, test.want)
+			}
+		})
+	}
+}
+
 func TestShareDeviationIsReportedOncePerShare(t *testing.T) {
 	r := &run{pool: newPool(t), spec: testSpec()}
 	r.pool.observedShare = 0.9
 	r.until(promoted)
-	if n := countOf(r.events, "ShareDeviates"); n != 2 {
-		t.Errorf("ShareDeviates reported %d times, want once at 10%% and once at 50%%", n)
+	if n := countOf(r.events, "ShareDeviates"); n != 3 {
+		t.Errorf("ShareDeviates reported %d times, want once for 0, 1, and 2 whole pods", n)
 	}
 	if slices.Contains(r.events, "AnalysisSampleFailed") || slices.Contains(r.events, "AnalysisInconclusive") {
 		t.Errorf("events = %v, want no failed or inconclusive samples", r.events)

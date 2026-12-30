@@ -14,24 +14,22 @@ const (
 	// to zero, before any canary pod is labeled.
 	PhasePreparing   Phase = "Preparing"
 	PhaseProgressing Phase = "Progressing"
-	// PhaseScalingUp brings the canary to full size at its last share.
-	PhaseScalingUp Phase = "ScalingUp"
+	// PhasePromoting replaces the remaining stable pods.
+	PhasePromoting Phase = "Promoting"
 	// PhaseSwitching relabels the canary stable and the previous stable old.
-	PhaseSwitching Phase = "Switching"
-	// PhaseDraining keeps the previous stable running for the scale-down delay.
-	PhaseDraining    Phase = "Draining"
+	PhaseSwitching   Phase = "Switching"
 	PhaseRollingBack Phase = "RollingBack"
 	PhaseRolledBack  Phase = "RolledBack"
 )
 
 var Phases = []Phase{
-	PhaseStable, PhasePreparing, PhaseProgressing, PhaseScalingUp,
-	PhaseSwitching, PhaseDraining, PhaseRollingBack, PhaseRolledBack,
+	PhaseStable, PhasePreparing, PhaseProgressing, PhasePromoting,
+	PhaseSwitching, PhaseRollingBack, PhaseRolledBack,
 }
 
 // abortable reports whether the previous version still serves as stable.
 func (p Phase) abortable() bool {
-	return p == PhasePreparing || p == PhaseProgressing || p == PhaseScalingUp
+	return p == PhasePreparing || p == PhaseProgressing || p == PhasePromoting
 }
 
 // Active reports whether a rollout or a rollback is in progress.
@@ -42,12 +40,7 @@ func (p Phase) Active() bool {
 // needsValidSpec is false for the phases that must finish even if the spec is
 // broken by a later edit.
 func (p Phase) needsValidSpec() bool {
-	return p != PhaseRollingBack && p != PhaseSwitching && p != PhaseDraining
-}
-
-// pausable excludes the phases that would leave traffic half-moved.
-func (p Phase) pausable() bool {
-	return p.abortable() || p == PhaseDraining
+	return p != PhaseRollingBack && p != PhaseSwitching
 }
 
 type RollbackCause string
@@ -88,13 +81,17 @@ type State struct {
 	// History lists retired revisions, newest first.
 	History []Revision
 
-	Step           int
-	StepsHash      string
-	StepStartedAt  time.Time
+	Step          int
+	StepsHash     string
+	StepStartedAt time.Time
+	// AppliedPercent is rounded unless Split is SplitPercent.
 	AppliedPercent int
+	Split          Split
+	CanaryReplicas int
+	StableReplicas int
+	Replacement    ReplacementStage
 	AckedAt        time.Time
 	WarmedAt       time.Time
-	SwitchedAt     time.Time
 	PausedAt       time.Time
 
 	LastSampleAt  time.Time

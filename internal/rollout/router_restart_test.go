@@ -88,7 +88,7 @@ func TestRouterRestartIsHandledInEveryStep(t *testing.T) {
 func TestRouterRestartWithoutStableTraffic(t *testing.T) {
 	r := &run{pool: newPool(t), spec: testSpec()}
 	r.spec.Steps = []Step{
-		{SetWeight: &SetWeight{Percent: 100, CanaryReplicas: 3}},
+		{SetWeight: new(100)},
 		{WarmUp: &WarmUp{Interval: 15 * time.Second, Timeout: 15 * time.Minute, MinHitRatePercent: 80}},
 	}
 	r.until(func(s State) bool { return s.Step == 1 })

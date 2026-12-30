@@ -7,15 +7,17 @@ spec:
   versionLabel: revision
   canary:
     deploymentRef: {name: sim-v1}
-  stableReplicas: 2
+  stableReplicas: REPLICAS
   steps:
-    - {setWeight: 20, canaryReplicas: 1}
+    - {setWeight: 20}
     - analyze: {check: Health, interval: 10s, count: 2, failureLimit: 1}
     - waitFor: {check: Warm, interval: 10s, timeout: 8m}
     - analyze: {check: Latency, interval: 10s, count: 3, failureLimit: 1}
-    - {setWeight: 50, canaryReplicas: 2}
+    - {setWeight: 50}
     - waitFor: {check: Warm, interval: 10s, timeout: 8m}
     - analyze: {check: Latency, interval: 10s, count: 6, failureLimit: 1}
   analysis: {window: 30s}
-  promotion: {scaleDownDelay: 20s}
+  replacement:
+    warmUpTimeout: 3m
+    healthCheck: {interval: 10s, count: 2, failureLimit: 1}
   progressTimeout: 5m
