@@ -9,6 +9,47 @@ imagePullSecrets: []
 # REQUIRED, for example http://prometheus.monitoring.svc:9090
 prometheusURL: ""
 
+# PromQL queries for the signals that spec.metrics.profile of an InferenceCanary
+# selects. Override a single signal, or add a profile with a name of your own.
+# Each query must return one number. A template can use only:
+#   {{.Namespace}}
+#   {{.Pods}}      regular expression that matches the pods of one version
+#   {{.Window}}    spec.analysis.window
+#   {{.Quantile}}  0.5, 0.95 or 0.99; only in itlP95 and ttftP*
+# requests counts all finished requests, errorRate is the fraction of them that
+# failed. Only hitRate is optional: set it to null to do without.
+metricsProfiles:
+  vllm:
+    requests: >-
+      sum(increase(vllm:request_success_total{namespace="{{.Namespace}}",pod=~"{{.Pods}}"}[{{.Window}}]))
+    errorRate: >-
+      (sum(increase(vllm:request_success_total{namespace="{{.Namespace}}",pod=~"{{.Pods}}",finished_reason=~"abort|error"}[{{.Window}}])) or vector(0))
+      / sum(increase(vllm:request_success_total{namespace="{{.Namespace}}",pod=~"{{.Pods}}"}[{{.Window}}]))
+    hitRate: >-
+      sum(increase(vllm:prefix_cache_hits_total{namespace="{{.Namespace}}",pod=~"{{.Pods}}"}[{{.Window}}]))
+      / sum(increase(vllm:prefix_cache_queries_total{namespace="{{.Namespace}}",pod=~"{{.Pods}}"}[{{.Window}}]))
+    itlP95: >-
+      histogram_quantile({{.Quantile}}, sum by (le) (rate(vllm:inter_token_latency_seconds_bucket{namespace="{{.Namespace}}",pod=~"{{.Pods}}"}[{{.Window}}])))
+    ttftP50: &vllmTTFT >-
+      histogram_quantile({{.Quantile}}, sum by (le) (rate(vllm:time_to_first_token_seconds_bucket{namespace="{{.Namespace}}",pod=~"{{.Pods}}"}[{{.Window}}])))
+    ttftP95: *vllmTTFT
+    ttftP99: *vllmTTFT
+  sglang:
+    requests: >-
+      sum(increase(sglang:num_requests_total{namespace="{{.Namespace}}",pod=~"{{.Pods}}"}[{{.Window}}]))
+    errorRate: >-
+      (sum(increase(sglang:num_aborted_requests_total{namespace="{{.Namespace}}",pod=~"{{.Pods}}"}[{{.Window}}])) or vector(0))
+      / sum(increase(sglang:num_requests_total{namespace="{{.Namespace}}",pod=~"{{.Pods}}"}[{{.Window}}]))
+    # A gauge with the hit rate of the last prefill batch.
+    hitRate: >-
+      avg(avg_over_time(sglang:cache_hit_rate{namespace="{{.Namespace}}",pod=~"{{.Pods}}"}[{{.Window}}]))
+    itlP95: >-
+      histogram_quantile({{.Quantile}}, sum by (le) (rate(sglang:inter_token_latency_seconds_bucket{namespace="{{.Namespace}}",pod=~"{{.Pods}}"}[{{.Window}}])))
+    ttftP50: &sglangTTFT >-
+      histogram_quantile({{.Quantile}}, sum by (le) (rate(sglang:time_to_first_token_seconds_bucket{namespace="{{.Namespace}}",pod=~"{{.Pods}}"}[{{.Window}}])))
+    ttftP95: *sglangTTFT
+    ttftP99: *sglangTTFT
+
 # REQUIRED. Names of the Endpoint Picker ConfigMaps the controller may edit:
 # every spec.epp.configMap.name in the release namespace.
 eppConfigMaps: []

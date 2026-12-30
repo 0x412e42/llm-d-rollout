@@ -49,7 +49,11 @@ func newManager(config config) (ctrl.Manager, error) {
 	)
 }
 
-func newReconciler(mgr ctrl.Manager, prometheusURL string) (*controller.Reconciler, error) {
+func newReconciler(mgr ctrl.Manager, prometheusURL, profilesPath string) (*controller.Reconciler, error) {
+	profiles, err := prom.LoadProfiles(profilesPath)
+	if err != nil {
+		return nil, err
+	}
 	prometheus, err := promapi.NewClient(promapi.Config{Address: prometheusURL})
 	if err != nil {
 		return nil, fmt.Errorf("create Prometheus client: %w", err)
@@ -58,6 +62,7 @@ func newReconciler(mgr ctrl.Manager, prometheusURL string) (*controller.Reconcil
 		Client:     mgr.GetClient(),
 		Uncached:   mgr.GetAPIReader(),
 		Prometheus: prom.Client{API: promv1.NewAPI(prometheus), Now: time.Now},
+		Profiles:   profiles,
 		Recorder:   mgr.GetEventRecorder("inference-canary"),
 		Now:        time.Now,
 	}, nil

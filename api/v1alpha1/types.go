@@ -49,6 +49,9 @@ type InferenceCanarySpec struct {
 	Steps []Step `json:"steps"`
 
 	// +kubebuilder:default={}
+	Metrics Metrics `json:"metrics,omitempty"`
+
+	// +kubebuilder:default={}
 	Analysis Analysis `json:"analysis,omitempty"`
 
 	// +kubebuilder:default={}
@@ -196,6 +199,14 @@ type Analyze struct {
 	Timeout metav1.Duration `json:"timeout,omitzero"`
 }
 
+type Metrics struct {
+	// Profile names the set of PromQL queries for the model server, one of
+	// metricsProfiles in the values of the controller chart.
+	// +kubebuilder:default=vllm
+	// +kubebuilder:validation:MinLength=1
+	Profile string `json:"profile,omitempty"`
+}
+
 // Analysis limits are relative to the stable version.
 type Analysis struct {
 	// Window is the range of each metric sample.
@@ -289,6 +300,10 @@ type InferenceCanaryStatus struct {
 	// because they belong to no active version yet.
 	UnlabeledPods int32 `json:"unlabeledPods"`
 
+	// HitRateGates is Off if the metrics profile has no hit rate. Then nothing
+	// waits for a warm cache, and a slow TTFT always fails a sample.
+	HitRateGates string `json:"hitRateGates,omitempty"`
+
 	StepStartedAt       *metav1.Time `json:"stepStartedAt,omitempty"`
 	ShareAcknowledgedAt *metav1.Time `json:"shareAcknowledgedAt,omitempty"`
 	WarmedAt            *metav1.Time `json:"warmedAt,omitempty"`
@@ -303,8 +318,9 @@ type InferenceCanaryStatus struct {
 	StableSince *metav1.Time `json:"stableSince,omitempty"`
 	// DisruptedAt is when the rollout began to wait for a warm stable cache.
 	DisruptedAt *metav1.Time `json:"disruptedAt,omitempty"`
-	// StableHitRatePercent is the cache hit rate before DisruptedAt.
-	StableHitRatePercent int32 `json:"stableHitRatePercent,omitempty"`
+	// StableHitRatePercent is the cache hit rate before DisruptedAt. It is missing
+	// if there was too little data.
+	StableHitRatePercent *int32 `json:"stableHitRatePercent,omitempty"`
 	// BelowStableSince is when the current hold for a low canary hit rate began.
 	BelowStableSince *metav1.Time `json:"belowStableSince,omitempty"`
 

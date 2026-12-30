@@ -17,7 +17,8 @@ const (
 	verdictLowHitRate
 )
 
-func evaluate(check Check, limits Limits, percent int, comparison Comparison) (verdict, string) {
+func evaluate(check Check, spec Spec, percent int, comparison Comparison) (verdict, string) {
+	limits := spec.Limits
 	stable, canary := comparison.Stable, comparison.Canary
 	if canary.Requests == 0 && canJudgeShare(limits, percent, comparison) {
 		return verdictFail, fmt.Sprintf("the canary got no requests at a share of %d%%", percent)
@@ -37,19 +38,18 @@ func evaluate(check Check, limits Limits, percent int, comparison Comparison) (v
 	if regressed(stable.ITL, canary.ITL, limits.ITLIncreasePercent) {
 		failures = append(failures, fmt.Sprintf("ITL p95 %.4fs vs %.4fs on stable", *canary.ITL, *stable.ITL))
 	}
-	slowFirstToken := ""
+	firstToken, detail := verdictPass, ""
 	if check == CheckLatency {
-		slowFirstToken = describeSlowFirstToken(stable, canary, limits)
+		firstToken, detail = judgeFirstToken(spec, stable, canary)
 	}
-	lowHitRate := canary.HitRate < limits.comparableHitRate(stable)
-	if slowFirstToken != "" && !lowHitRate {
-		failures = append(failures, slowFirstToken)
+	if firstToken == verdictFail {
+		failures = append(failures, detail)
 	}
 	if len(failures) > 0 {
 		return verdictFail, strings.Join(failures, "; ")
 	}
-	if slowFirstToken != "" {
-		return verdictLowHitRate, ""
+	if firstToken != verdictPass {
+		return firstToken, detail
 	}
 
 	if stable.ITL == nil || canary.ITL == nil {
@@ -97,8 +97,24 @@ func describeSlowFirstToken(stable, canary Stats, limits Limits) string {
 	}
 }
 
-func (l Limits) comparableHitRate(stable Stats) float64 {
-	return stable.HitRate - float64(l.HitRateGapPoints)/100
+func judgeFirstToken(spec Spec, stable, canary Stats) (verdict, string) {
+	slow := describeSlowFirstToken(stable, canary, spec.Limits)
+	switch {
+	case slow == "":
+		return verdictPass, ""
+	case !spec.Profile.HitRate:
+		return verdictFail, slow
+	case stable.HitRate == nil || canary.HitRate == nil:
+		return verdictInconclusive, slow + ", and no hit rate tells whether cache misses explain it"
+	case *canary.HitRate < spec.Limits.comparableHitRate(*stable.HitRate):
+		return verdictLowHitRate, slow
+	default:
+		return verdictFail, slow
+	}
+}
+
+func (l Limits) comparableHitRate(stable float64) float64 {
+	return stable - float64(l.HitRateGapPoints)/100
 }
 
 func regressed(stable, canary *float64, limitPercent int) bool {
@@ -109,13 +125,13 @@ func plateaued(samples []CacheSample, limits Limits) bool {
 	if len(samples) < WarmUpWindows {
 		return false
 	}
-	lowest, highest := samples[0].HitRate, samples[0].HitRate
+	lowest, highest := 1.0, 0.0
 	for _, sample := range samples {
-		if sample.Requests < float64(limits.MinRequests) {
+		if sample.HitRate == nil || sample.Requests < float64(limits.MinRequests) {
 			return false
 		}
-		lowest = min(lowest, sample.HitRate)
-		highest = max(highest, sample.HitRate)
+		lowest = min(lowest, *sample.HitRate)
+		highest = max(highest, *sample.HitRate)
 	}
 	return 100*(highest-lowest) <= float64(limits.WarmUpTolerancePercent)
 }

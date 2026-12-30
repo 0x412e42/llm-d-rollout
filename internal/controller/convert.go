@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"math"
 	"strconv"
 	"time"
 
@@ -8,10 +9,11 @@ import (
 	"k8s.io/utils/ptr"
 
 	"llm-d-rollout/api/v1alpha1"
+	"llm-d-rollout/internal/adapter/prom"
 	"llm-d-rollout/internal/rollout"
 )
 
-func toSpec(in v1alpha1.InferenceCanarySpec) rollout.Spec {
+func toSpec(in v1alpha1.InferenceCanarySpec, profiles prom.Profiles) rollout.Spec {
 	spec := rollout.Spec{
 		CanaryDeployment:  in.Canary.DeploymentRef.Name,
 		StableReplicas:    int(in.StableReplicas),
@@ -19,6 +21,7 @@ func toSpec(in v1alpha1.InferenceCanarySpec) rollout.Spec {
 		ProgressTimeout:   in.ProgressTimeout.Duration,
 		DisruptionTimeout: in.StableDisruption.Timeout.Duration,
 		Window:            in.Analysis.Window.Duration,
+		Profile:           toMetricsProfile(in.Metrics.Profile, profiles),
 		Limits: rollout.Limits{
 			ITLIncreasePercent:       int(ptr.Deref(in.Analysis.MaxITLIncreasePercent, 0)),
 			TTFTIncreasePercent:      int(ptr.Deref(in.Analysis.MaxTTFTIncreasePercent, 0)),
@@ -41,6 +44,11 @@ func toSpec(in v1alpha1.InferenceCanarySpec) rollout.Spec {
 		spec.Steps = append(spec.Steps, toStep(step))
 	}
 	return spec
+}
+
+func toMetricsProfile(name string, profiles prom.Profiles) rollout.MetricsProfile {
+	profile, known := profiles[name]
+	return rollout.MetricsProfile{Name: name, Known: known, HitRate: profile.Defines(prom.HitRate)}
 }
 
 func toStep(in v1alpha1.Step) rollout.Step {
@@ -101,13 +109,12 @@ func toState(in v1alpha1.InferenceCanaryStatus) rollout.State {
 		RollbackCause:  rollout.RollbackCause(in.RollbackCause),
 		Reason:         in.Reason,
 
-		StableInstances:      toInstances(in.StableInstances),
-		StableSince:          toTime(in.StableSince),
-		DisruptedAt:          toTime(in.DisruptedAt),
-		StableHitRatePercent: int(in.StableHitRatePercent),
-		BelowStableSince:     toTime(in.BelowStableSince),
-		RouterInstances:      toInstances(in.RouterInstances),
-		RouterRestartedAt:    toTime(in.RouterRestartedAt),
+		StableInstances:   toInstances(in.StableInstances),
+		StableSince:       toTime(in.StableSince),
+		DisruptedAt:       toTime(in.DisruptedAt),
+		BelowStableSince:  toTime(in.BelowStableSince),
+		RouterInstances:   toInstances(in.RouterInstances),
+		RouterRestartedAt: toTime(in.RouterRestartedAt),
 
 		Protected: map[string]rollout.Protection{},
 	}
@@ -116,6 +123,9 @@ func toState(in v1alpha1.InferenceCanaryStatus) rollout.State {
 	}
 	for _, revision := range in.History {
 		state.History = append(state.History, rollout.Revision(revision))
+	}
+	if in.StableHitRatePercent != nil {
+		state.StableHitRate = new(float64(*in.StableHitRatePercent) / 100)
 	}
 	if share, err := strconv.ParseFloat(in.ObservedShare, 64); err == nil {
 		state.ObservedShare = &share
@@ -148,7 +158,10 @@ func applyState(state rollout.State, out *v1alpha1.InferenceCanaryStatus) {
 	out.StableInstances = fromInstances(state.StableInstances)
 	out.StableSince = fromTime(state.StableSince)
 	out.DisruptedAt = fromTime(state.DisruptedAt)
-	out.StableHitRatePercent = int32(state.StableHitRatePercent)
+	out.StableHitRatePercent = nil
+	if state.StableHitRate != nil {
+		out.StableHitRatePercent = new(int32(math.Round(100 * *state.StableHitRate)))
+	}
 	out.BelowStableSince = fromTime(state.BelowStableSince)
 	out.RouterInstances = fromInstances(state.RouterInstances)
 	out.RouterRestartedAt = fromTime(state.RouterRestartedAt)

@@ -2,6 +2,7 @@ package prom
 
 import (
 	"context"
+	"errors"
 	"math"
 	"strings"
 	"testing"
@@ -13,6 +14,17 @@ import (
 	"llm-d-rollout/internal/rollout"
 )
 
+const engineProfile = `
+engine:
+  requests: requests{pod=~"{{.Pods}}"}
+  errorRate: error_rate{pod=~"{{.Pods}}"}
+  hitRate: hit_rate{pod=~"{{.Pods}}"}
+  itlP95: itl{pod=~"{{.Pods}}",q="{{.Quantile}}"}
+  ttftP50: &ttft ttft{pod=~"{{.Pods}}",q="{{.Quantile}}"}
+  ttftP95: *ttft
+  ttftP99: *ttft
+`
+
 // answers maps query fragments to values; a query must match every fragment of
 // one entry, and unmatched queries return no samples.
 type answers []struct {
@@ -23,7 +35,7 @@ type answers []struct {
 func (a answers) Query(_ context.Context, query string, _ time.Time, _ ...promv1.Option) (model.Value, promv1.Warnings, error) {
 	for _, answer := range a {
 		if containsAll(query, answer.fragments) {
-			return model.Vector{{Metric: model.Metric{"pod": "epp-0"}, Value: model.SampleValue(answer.value)}}, nil, nil
+			return model.Vector{{Value: model.SampleValue(answer.value)}}, nil, nil
 		}
 	}
 	return model.Vector{}, nil, nil
@@ -38,8 +50,22 @@ func containsAll(query string, fragments []string) bool {
 	return true
 }
 
-func analysis(a answers) Analysis {
-	return Analysis{Client: Client{API: a, Now: time.Now}, Namespace: "ns", Screener: "screener"}
+type result struct {
+	value model.Value
+	err   error
+}
+
+func (r result) Query(context.Context, string, time.Time, ...promv1.Option) (model.Value, promv1.Warnings, error) {
+	return r.value, nil, r.err
+}
+
+func analysis(t *testing.T, api API) Analysis {
+	t.Helper()
+	profiles, err := ParseProfiles([]byte(engineProfile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return Analysis{Client: Client{API: api, Now: time.Now}, Namespace: "ns", Screener: "screener", Profile: profiles["engine"]}
 }
 
 var (
@@ -48,18 +74,20 @@ var (
 )
 
 func TestCompare(t *testing.T) {
-	a := analysis(answers{
+	a := analysis(t, answers{
 		{[]string{"overflow_total", `from_revision="2"`}, 10},
 		{[]string{"selection_total", `revision="1"`}, 910},
 		{[]string{"selection_total", `revision="2"`}, 90},
-		{[]string{"request_success_total", `pod=~"v1-a|v1-b"`}, 910},
-		{[]string{"request_success_total", `pod=~"v2-a"`}, 45},
-		{[]string{"prefix_cache_hits_total", `pod=~"v2-a"`}, 30},
-		{[]string{"prefix_cache_queries_total", `pod=~"v2-a"`}, 60},
-		{[]string{"inter_token_latency", "v2-a"}, 0.02},
-		{[]string{"histogram_quantile(0.5,", "time_to_first_token", "v2-a"}, 0.03},
-		{[]string{"histogram_quantile(0.95,", "time_to_first_token", "v2-a"}, 0.4},
-		{[]string{"histogram_quantile(0.99,", "time_to_first_token", "v2-a"}, math.NaN()},
+		{[]string{"requests{", `"v1-a|v1-b"`}, 910},
+		{[]string{"requests{", "v2-a"}, 60},
+		{[]string{"error_rate{", "v1-a"}, 0},
+		{[]string{"error_rate{", "v2-a"}, 0.25},
+		{[]string{"hit_rate{", "v1-a"}, math.NaN()},
+		{[]string{"hit_rate{", "v2-a"}, 0.5},
+		{[]string{"itl{", "v2-a", `q="0.95"`}, 0.02},
+		{[]string{"ttft{", "v2-a", `q="0.5"`}, 0.03},
+		{[]string{"ttft{", "v2-a", `q="0.95"`}, 0.4},
+		{[]string{"ttft{", "v2-a", `q="0.99"`}, math.NaN()},
 	})
 	got, err := a.Compare(context.Background(), stable, canary, time.Minute)
 	if err != nil {
@@ -68,34 +96,103 @@ func TestCompare(t *testing.T) {
 	if got.Drawn != 1000 || got.ObservedShare != 0.1 || got.OverflowRate != 0.1 {
 		t.Errorf("drawn %v, share %v, overflow %v; want 1000, 0.1, 0.1", got.Drawn, got.ObservedShare, got.OverflowRate)
 	}
+	// The canary was sent 90 requests, finished 60, and 45 of them succeeded.
 	if got.Stable.ErrorRate != 0 || got.Canary.ErrorRate != 0.5 {
 		t.Errorf("error rates %v and %v, want 0 and 0.5", got.Stable.ErrorRate, got.Canary.ErrorRate)
 	}
-	if got.Stable.HitRate != 0 || got.Canary.HitRate != 0.5 {
-		t.Errorf("hit rates %v and %v, want 0 and 0.5", got.Stable.HitRate, got.Canary.HitRate)
+	for name, signal := range map[string]struct {
+		got  *float64
+		want float64
+	}{
+		"hit rate": {got.Canary.HitRate, 0.5}, "ITL": {got.Canary.ITL, 0.02},
+		"TTFT p50": {got.Canary.TTFT, 0.03}, "TTFT p95": {got.Canary.TTFTP95, 0.4},
+	} {
+		if signal.got == nil || *signal.got != signal.want {
+			t.Errorf("%s = %v, want %v", name, signal.got, signal.want)
+		}
 	}
-	if got.Canary.ITL == nil || *got.Canary.ITL != 0.02 {
-		t.Errorf("ITL = %v, want 0.02", got.Canary.ITL)
-	}
-	if ttft, p95 := got.Canary.TTFT, got.Canary.TTFTP95; ttft == nil || *ttft != 0.03 || p95 == nil || *p95 != 0.4 {
-		t.Errorf("TTFT p50 = %v and p95 = %v, want 0.03 and 0.4", ttft, p95)
-	}
-	if got.Canary.TTFTP99 != nil || got.Stable.ITL != nil {
-		t.Error("a latency without observations must be nil")
+	if got.Stable.HitRate != nil || got.Canary.TTFTP99 != nil || got.Stable.ITL != nil {
+		t.Error("a signal without observations must be nil")
 	}
 }
 
-func TestWarmReturnsHitRates(t *testing.T) {
-	a := analysis(answers{
-		{[]string{"request_success_total"}, 40},
-		{[]string{"prefix_cache_hits_total"}, 30},
-		{[]string{"prefix_cache_queries_total"}, 60},
-	})
-	got, err := a.Warm(context.Background(), canary, time.Minute, 3)
-	if err != nil {
-		t.Fatal(err)
+func TestCompareNeedsTheErrorRateOfFinishedRequests(t *testing.T) {
+	a := analysis(t, answers{{[]string{"requests{"}, 60}})
+	if _, err := a.Compare(context.Background(), stable, canary, time.Minute); err == nil || !strings.Contains(err.Error(), ErrorRate) {
+		t.Errorf("Compare() = %v, want an error about %s", err, ErrorRate)
 	}
-	if len(got) != 3 || got[0] != (rollout.CacheSample{Requests: 40, HitRate: 0.5}) {
-		t.Errorf("Warm() = %v", got)
+}
+
+func TestWarmKeepsAMissingHitRate(t *testing.T) {
+	served := answers{{[]string{"requests{"}, 40}}
+	for name, test := range map[string]struct {
+		answers answers
+		want    *float64
+	}{
+		"hit_rate": {append(served, answers{{[]string{"hit_rate{"}, 0.5}}...), new(0.5)},
+		"no_data":  {served, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := analysis(t, test.answers).Warm(context.Background(), canary, time.Minute, 3)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got) != 3 || got[0].Requests != 40 {
+				t.Fatalf("Warm() = %v, want 3 samples with 40 requests", got)
+			}
+			if rate := got[0].HitRate; (rate == nil) != (test.want == nil) || rate != nil && *rate != *test.want {
+				t.Errorf("hit rate = %v, want %v", rate, test.want)
+			}
+		})
+	}
+}
+
+func TestCheckNamesTheSignal(t *testing.T) {
+	one := &model.Sample{Value: 1}
+	tests := map[string]struct {
+		api  API
+		want string
+	}{
+		"every_signal":   {result{value: model.Vector{one}}, ""},
+		"scalar":         {result{value: &model.Scalar{Value: 1}}, ""},
+		"empty":          {answers{{[]string{"requests{"}, 1}, {[]string{"error_rate{"}, 0}, {[]string{"hit_rate{"}, 0}, {[]string{"itl{"}, 1}}, "no data for ttftP50, ttftP95, ttftP99"},
+		"not_a_number":   {answers{{[]string{"error_rate{"}, math.NaN()}, {[]string{"{"}, 1}}, "no data for errorRate"},
+		"error":          {result{err: errors.New("bad query")}, "signal requests: "},
+		"several_series": {result{value: model.Vector{one, one}}, "returned 2 series"},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			err := analysis(t, test.api).Check(context.Background(), stable, time.Minute)
+			if test.want == "" && err != nil || test.want != "" && (err == nil || !strings.Contains(err.Error(), test.want)) {
+				t.Errorf("Check() = %v, want %q", err, test.want)
+			}
+		})
+	}
+}
+
+func TestProfileMayLeaveOutTheHitRate(t *testing.T) {
+	a := analysis(t, answers{{[]string{"hit_rate{"}, math.NaN()}, {[]string{"{"}, 1}})
+	delete(a.Profile, HitRate)
+	if err := a.Check(context.Background(), stable, time.Minute); err != nil {
+		t.Errorf("Check() = %v", err)
+	}
+}
+
+func TestInvalidProfiles(t *testing.T) {
+	tests := map[string]struct{ old, new, want string }{
+		"required_signal_missing":   {"requests:", "hitRate2:", "signal requests is required"},
+		"unknown_signal":            {"hitRate:", "hitrate:", "unknown signal hitrate"},
+		"malformed_template":        {`hit_rate{pod=~"{{.Pods}}"}`, `hit_rate{pod=~"{{.Pods"}`, "hitRate"},
+		"unknown_variable":          {`hit_rate{pod=~"{{.Pods}}"}`, "x{{.Revision}}", "Revision"},
+		"quantile_of_a_hit_rate":    {`hit_rate{pod=~"{{.Pods}}"}`, "x{{.Quantile}}", "Quantile"},
+		"profile_that_is_no_object": {"\nengine:", "\nother: text\nengine:", "parse metrics profiles"},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			_, err := ParseProfiles([]byte(strings.Replace(engineProfile, test.old, test.new, 1)))
+			if err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Errorf("ParseProfiles() = %v, want %q", err, test.want)
+			}
+		})
 	}
 }

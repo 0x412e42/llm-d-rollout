@@ -22,7 +22,8 @@ verify-chart: generate
 	$(HELM) lint --strict $(CHART) -f $(CHART)/ci/values.yaml
 	mkdir -p bin
 	$(HELM) template inference-canary $(CHART) -f $(CHART)/ci/values.yaml > bin/chart.yaml
-	$(KUBECTL_VALIDATE) bin/chart.yaml config/samples --local-crds $(CHART)/crds
+	@# Schemas of the current cluster would replace the local CRD.
+	KUBECONFIG=/dev/null $(KUBECTL_VALIDATE) bin/chart.yaml config/samples --local-crds $(CHART)/crds
 
 image:
 	docker build -t $(IMAGE) .

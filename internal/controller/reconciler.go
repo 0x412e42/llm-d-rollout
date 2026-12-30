@@ -35,6 +35,7 @@ const (
 	conditionProgressing = "Progressing"
 	conditionPaused      = "Paused"
 	conditionDegraded    = "Degraded"
+	conditionMetricsReady = "MetricsReady"
 )
 
 type Reconciler struct {
@@ -42,6 +43,7 @@ type Reconciler struct {
 	// Uncached reads the ConfigMap, so no list or watch permission is needed.
 	Uncached   client.Reader
 	Prometheus prom.Client
+	Profiles   prom.Profiles
 	Recorder   events.EventRecorder
 	Now        func() time.Time
 }
@@ -100,7 +102,7 @@ func (r *Reconciler) tick(ctx context.Context, canary *v1alpha1.InferenceCanary)
 	if err != nil {
 		return rollout.Outcome{State: state}, err
 	}
-	return machine.Tick(ctx, toSpec(canary.Spec), state)
+	return machine.Tick(ctx, toSpec(canary.Spec, r.Profiles), state)
 }
 
 func (r *Reconciler) machine(ctx context.Context, canary *v1alpha1.InferenceCanary) (rollout.Machine, error) {
@@ -131,8 +133,13 @@ func (r *Reconciler) machine(ctx context.Context, canary *v1alpha1.InferenceCana
 		return rollout.Machine{}, errors.New("the screener scope selects every pod")
 	}
 	return rollout.Machine{
-		Router:  router,
-		Metrics: prom.Analysis{Client: r.Prometheus, Namespace: canary.Namespace, Screener: screener.Name},
+		Router: router,
+		Metrics: prom.Analysis{
+			Client:    r.Prometheus,
+			Namespace: canary.Namespace,
+			Screener:  screener.Name,
+			Profile:   r.Profiles[spec.Metrics.Profile],
+		},
 		Workload: workload.Deployments{
 			Client:          r.Client,
 			Namespace:       canary.Namespace,
@@ -155,6 +162,7 @@ func (r *Reconciler) persist(ctx context.Context, canary *v1alpha1.InferenceCana
 		applyState(outcome.State, status)
 		status.Message = outcome.Message
 		status.UnlabeledPods = int32(outcome.UnlabeledPods)
+		status.HitRateGates = hitRateGates(toMetricsProfile(canary.Spec.Metrics.Profile, r.Profiles))
 		status.ObservedGeneration = canary.Generation
 	}
 	setConditions(canary, outcome, tickErr)
@@ -162,6 +170,17 @@ func (r *Reconciler) persist(ctx context.Context, canary *v1alpha1.InferenceCana
 		return nil
 	}
 	return r.Client.Status().Update(ctx, canary)
+}
+
+func hitRateGates(profile rollout.MetricsProfile) string {
+	switch {
+	case !profile.Known:
+		return ""
+	case profile.HitRate:
+		return "On"
+	default:
+		return "Off"
+	}
 }
 
 func setConditions(canary *v1alpha1.InferenceCanary, outcome rollout.Outcome, tickErr error) {
@@ -198,6 +217,17 @@ func setConditions(canary *v1alpha1.InferenceCanary, outcome rollout.Outcome, ti
 		set(conditionPaused, true, "InsufficientData", "the share is held until both versions get enough requests")
 	default:
 		set(conditionPaused, false, "Running", "")
+	}
+
+	switch check := outcome.MetricsCheck; {
+	case tickErr != nil:
+	case check == nil && phase == rollout.PhaseStable:
+		meta.RemoveStatusCondition(&canary.Status.Conditions, conditionMetricsReady)
+	case check == nil:
+	case check.Problem != "":
+		set(conditionMetricsReady, false, "SignalsMissing", check.Problem)
+	default:
+		set(conditionMetricsReady, true, "SignalsFound", "")
 	}
 
 	switch {

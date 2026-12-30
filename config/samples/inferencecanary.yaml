@@ -9,6 +9,7 @@ spec:
   canary:
     deploymentRef: {name: sim-v2}
   stableReplicas: 2
+  metrics: {profile: vllm}
   steps:
     - {setWeight: 10, canaryReplicas: 1}
     - analyze: {check: Health, interval: 30s, count: 3, failureLimit: 1}

@@ -3,6 +3,7 @@
   "type": "object",
   "additionalProperties": false,
   "required": ["prometheusURL", "eppConfigMaps"],
+  "$defs": {"query": {"type": "string", "minLength": 1}},
   "properties": {
     "global": {"type": "object"},
     "image": {
@@ -17,6 +18,23 @@
     },
     "imagePullSecrets": {"type": "array", "items": {"type": "object"}},
     "prometheusURL": {"type": "string", "pattern": "^https?://[^/:]+"},
+    "metricsProfiles": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["requests", "errorRate", "itlP95", "ttftP50", "ttftP95", "ttftP99"],
+        "properties": {
+          "requests": {"$ref": "#/$defs/query"},
+          "errorRate": {"$ref": "#/$defs/query"},
+          "hitRate": {"type": ["string", "null"]},
+          "itlP95": {"$ref": "#/$defs/query"},
+          "ttftP50": {"$ref": "#/$defs/query"},
+          "ttftP95": {"$ref": "#/$defs/query"},
+          "ttftP99": {"$ref": "#/$defs/query"}
+        }
+      }
+    },
     "eppConfigMaps": {
       "description": "Must not be empty: the Role would then allow every ConfigMap.",
       "type": "array",

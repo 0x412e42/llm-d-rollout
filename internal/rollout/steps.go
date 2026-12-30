@@ -87,6 +87,11 @@ func (t *tick) setWeight(ctx context.Context, step SetWeight) error {
 }
 
 func (t *tick) warmUp(ctx context.Context, step WarmUp) error {
+	if !t.spec.Profile.HitRate {
+		t.finishWarmUp()
+		t.skipWarmCache()
+		return nil
+	}
 	deadline := t.state.StepStartedAt.Add(step.Timeout)
 	if !t.now.Before(deadline) {
 		t.endWarmUpAtTimeout(step.Timeout, t.warmUpTarget(step))
@@ -107,7 +112,7 @@ func (t *tick) warmUp(ctx context.Context, step WarmUp) error {
 	if err != nil {
 		return err
 	}
-	required := stableHitRate * float64(step.MinHitRatePercent) / 100
+	required := requiredHitRate(stableHitRate, step.MinHitRatePercent)
 	t.state.LastSampleAt = t.now
 	if settled && hitRate < required {
 		t.holdBelowStable(hitRate, required)
@@ -116,10 +121,26 @@ func (t *tick) warmUp(ctx context.Context, step WarmUp) error {
 		t.waitUntil(earlier(t.now.Add(step.Interval), deadline), t.warmUpTarget(step))
 		return nil
 	}
-	t.state.WarmedAt = t.now
-	t.enterStep(t.state.Step + 1)
+	t.finishWarmUp()
 	t.decide("CanaryWarm", fmt.Sprintf("the canary hit rate settled at %.1f%%", 100*hitRate))
 	return nil
+}
+
+func (t *tick) finishWarmUp() {
+	t.state.WarmedAt = t.now
+	t.enterStep(t.state.Step + 1)
+}
+
+func (t *tick) decideWarm(reason, message string) {
+	if !t.spec.Profile.HitRate {
+		t.skipWarmCache()
+		return
+	}
+	t.decide(reason, message)
+}
+
+func (t *tick) skipWarmCache() {
+	t.decide("WarmUpSkipped", fmt.Sprintf("continuing without a check for a warm cache: the metrics profile %s has no hit rate", t.spec.Profile.Name))
 }
 
 func (t *tick) holdBelowStable(hitRate, required float64) {
@@ -147,7 +168,7 @@ func (t *tick) settledHitRate(ctx context.Context, subject Subject) (hitRate flo
 	if err != nil || !plateaued(samples, t.spec.Limits) {
 		return 0, false, err
 	}
-	return samples[len(samples)-1].HitRate, true, nil
+	return *samples[len(samples)-1].HitRate, true, nil
 }
 
 func (t *tick) cacheSamples(ctx context.Context, subject Subject) ([]CacheSample, error) {
@@ -190,7 +211,7 @@ func (t *tick) analyze(ctx context.Context, step Analyze) error {
 	t.recordShare(comparison)
 	t.waitUntil(t.now.Add(step.Interval), "the next analysis sample")
 
-	result, detail := evaluate(step.Check, t.spec.Limits, t.state.AppliedPercent, comparison)
+	result, detail := evaluate(step.Check, t.spec, t.state.AppliedPercent, comparison)
 	if result == verdictLowHitRate {
 		t.holdLowHitRate(step, comparison)
 		return nil
@@ -224,7 +245,7 @@ func (t *tick) analyze(ctx context.Context, step Analyze) error {
 
 func (t *tick) holdLowHitRate(step Analyze, comparison Comparison) {
 	t.state.Inconclusive++
-	t.holdBelowStable(comparison.Canary.HitRate, t.spec.Limits.comparableHitRate(comparison.Stable))
+	t.holdBelowStable(*comparison.Canary.HitRate, t.spec.Limits.comparableHitRate(*comparison.Stable.HitRate))
 	timeout := t.spec.warmUpBefore(t.state.Step).Timeout
 	if t.now.Sub(t.state.BelowStableSince) >= timeout {
 		t.endWarmUpAtTimeout(timeout, t.hitRateGapTarget())

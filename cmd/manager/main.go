@@ -25,7 +25,7 @@ func run(config config) error {
 	if err != nil {
 		return err
 	}
-	reconciler, err := newReconciler(mgr, config.prometheusURL)
+	reconciler, err := newReconciler(mgr, config.prometheusURL, config.profilesPath)
 	if err != nil {
 		return err
 	}
