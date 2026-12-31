@@ -116,6 +116,8 @@ func toState(in v1alpha1.InferenceCanaryStatus) rollout.State {
 		RollbackCause:  rollout.RollbackCause(in.RollbackCause),
 		Reason:         in.Reason,
 
+		RollbackUnacknowledged: in.RollbackUnacknowledged,
+
 		StableInstances:   toInstances(in.StableInstances),
 		StableSince:       toTime(in.StableSince),
 		DisruptedAt:       toTime(in.DisruptedAt),
@@ -165,6 +167,7 @@ func applyState(state rollout.State, out *v1alpha1.InferenceCanaryStatus) {
 	}
 	out.RollbackCause = string(state.RollbackCause)
 	out.Reason = state.Reason
+	out.RollbackUnacknowledged = state.RollbackUnacknowledged
 	out.StableInstances = fromInstances(state.StableInstances)
 	out.StableSince = fromTime(state.StableSince)
 	out.DisruptedAt = fromTime(state.DisruptedAt)

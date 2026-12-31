@@ -203,3 +203,112 @@ func TestChangedPoolSizeAppliesToTheNextWeight(t *testing.T) {
 		t.Errorf("replicas after the promotion = %d, want 6", got)
 	}
 }
+
+func (r *run) rollBack(cause RollbackCause) {
+	t := &tick{Machine: Machine{Now: func() time.Time { return r.pool.now }}, spec: r.spec, state: r.state, now: r.pool.now}
+	t.snapshot, _ = r.pool.Snapshot(r.pool.t.Context())
+	t.rollBack(cause, "test")
+	r.state = t.state
+}
+
+func (r *run) servingPods() int {
+	serving := 0
+	for name, class := range map[string]Class{"v1": ClassStable, "v2": ClassCanary} {
+		if r.pool.share(name) > 0 {
+			serving += r.pool.deployments[name].ready(class)
+		}
+	}
+	return serving
+}
+
+func TestRollbackWithoutARejectionKeepsTheCapacity(t *testing.T) {
+	for name, maxSurge := range map[string]int{"surge": 1, "no_surge": 0} {
+		t.Run(name, func(t *testing.T) {
+			for ticks := 1; ; ticks++ {
+				r := newReplacementRun(t, maxSurge, 10, 50)
+				seen := 0
+				r.until(func(s State) bool {
+					if s.Phase == PhaseProgressing || s.Phase == PhasePromoting {
+						seen++
+					}
+					return seen == ticks || s.Phase == PhaseSwitching
+				})
+				if r.state.Phase == PhaseSwitching {
+					return
+				}
+				r.pool.settle()
+				r.rollBack(CauseInsufficientData)
+				r.until(func(s State) bool {
+					r.pool.settle()
+					r.assertAllTrafficServed()
+					if serving := r.servingPods(); serving < 3+maxSurge {
+						t.Fatalf("rolled back after %d ticks: %d pods serve, want %d; state %+v", ticks, serving, 3+maxSurge, s)
+					}
+					return s.Phase == PhaseRolledBack
+				})
+				r.pool.settle()
+				if v1, v2 := r.pool.deployments["v1"].Replicas, r.pool.deployments["v2"].Replicas; v1 != 4 || v2 != 0 {
+					t.Fatalf("rolled back after %d ticks: %d stable and %d canary pods, want 4 and 0", ticks, v1, v2)
+				}
+			}
+		})
+	}
+}
+
+func TestRollbackPathDependsOnTheCause(t *testing.T) {
+	for cause, atOnce := range map[RollbackCause]bool{
+		CauseAborted: true, CauseAnalysisFailed: true, CauseProgressTimeout: true, CauseSuperseded: true,
+		CauseAckTimeout: false, CauseInsufficientData: false, CauseRouterWarmUpFailed: false, CauseStableWarmUpFailed: false, CauseWarmUpTimeout: false,
+	} {
+		t.Run(string(cause), func(t *testing.T) {
+			r := newReplacementRun(t, 1, 75)
+			r.until(func(s State) bool { return s.Phase == PhasePromoting })
+			events := len(r.events)
+			r.rollBack(cause)
+			if withdrawn := r.state.layout().share() == 0; withdrawn != atOnce {
+				t.Errorf("withdrawn at once = %t, want %t", withdrawn, atOnce)
+			}
+			r.until(inPhase(PhaseRolledBack))
+			for _, event := range r.events[events:] {
+				if event == "PodReplaced" || event == "ReplacementWarm" || event == "AnalysisPassed" {
+					t.Errorf("the rollback ran a check: %s", event)
+				}
+			}
+		})
+	}
+}
+
+func TestRollbackWithoutARejectionAlwaysFinishes(t *testing.T) {
+	tests := map[string]struct {
+		change      func(*run)
+		atMost      time.Duration
+		unconfirmed int
+	}{
+		"router_stuck":       {func(r *run) { r.pool.routerUp = false }, 15 * time.Minute, 1},
+		"stable_never_ready": {func(r *run) { r.pool.startDelay = 24 * time.Hour }, 15 * time.Minute, 0},
+		"canary_deleted":     {func(r *run) { delete(r.pool.deployments, "v2") }, 5 * time.Minute, 0},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			r := newReplacementRun(t, 1, 75)
+			r.until(func(s State) bool { return s.Phase == PhasePromoting })
+			r.rollBack(CauseInsufficientData)
+			startedAt := r.pool.now
+			test.change(r)
+			r.until(func(s State) bool {
+				r.pool.settle()
+				r.assertAllTrafficServed()
+				return s.Phase == PhaseRolledBack
+			})
+			if took := r.pool.now.Sub(startedAt); took > test.atMost {
+				t.Errorf("the rollback took %s, want at most %s", took, test.atMost)
+			}
+			if n := countOf(r.events, "RollbackNotAcknowledged"); n != test.unconfirmed {
+				t.Errorf("RollbackNotAcknowledged reported %d times, want %d", n, test.unconfirmed)
+			}
+			if got := r.state.StableReplicas; got != 4 {
+				t.Errorf("stable replicas = %d, want 4", got)
+			}
+		})
+	}
+}

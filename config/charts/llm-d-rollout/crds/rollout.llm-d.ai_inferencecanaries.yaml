@@ -590,7 +590,8 @@ spec:
                 description: |-
                   Replacement is Unchecked if no analysis has passed since the last change of
                   the pods or the share, and WarmingUp or Checking while the check between two
-                  replacements runs.
+                  replacements runs. During a rollback, it is Checking while EPP has to confirm
+                  the share.
                 type: string
               rollbackCause:
                 description: |-
@@ -598,6 +599,11 @@ spec:
                   AnalysisFailed, CanaryMissing, InsufficientData, ProgressTimeout,
                   RouterWarmUpFailed, StableWarmUpFailed, Superseded, or WarmUpTimeout.
                 type: string
+              rollbackUnacknowledged:
+                description: |-
+                  RollbackUnacknowledged is set once EPP did not confirm a share in time, and
+                  the rollback no longer waits for it.
+                type: boolean
               routerInstances:
                 description: |-
                   RouterInstances are the router pods that have been Ready. Any other one

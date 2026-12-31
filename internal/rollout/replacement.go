@@ -41,11 +41,8 @@ func (t *tick) moveTo(ctx context.Context, target layout) (bool, error) {
 }
 
 func (t *tick) settled(ctx context.Context) (bool, error) {
-	canary := t.snapshot.Deployments[t.state.Canary.Deployment]
-	stable := t.snapshot.Deployments[t.state.Stable.Deployment]
-	if !canary.runs(ClassCanary, t.state.CanaryReplicas) || !stable.runs(ClassStable, t.state.StableReplicas) {
-		t.waitForProgress(CauseProgressTimeout, fmt.Sprintf("canary pods: %d of %d ready, stable pods: %d of %d ready",
-			canary.ready(ClassCanary), t.state.CanaryReplicas, stable.ready(ClassStable), t.state.StableReplicas))
+	if ready, counts := t.podsReady(); !ready {
+		t.waitForProgress(CauseProgressTimeout, counts)
 		return false, nil
 	}
 	share := t.state.layout().share()
@@ -57,6 +54,14 @@ func (t *tick) settled(ctx context.Context) (bool, error) {
 		t.waitForProgress(CauseAckTimeout, "the router to apply a canary share of "+formatShare(share))
 	}
 	return acked, nil
+}
+
+func (t *tick) podsReady() (ready bool, counts string) {
+	canary := t.snapshot.Deployments[t.state.Canary.Deployment]
+	stable := t.snapshot.Deployments[t.state.Stable.Deployment]
+	return canary.runs(ClassCanary, t.state.CanaryReplicas) && stable.runs(ClassStable, t.state.StableReplicas),
+		fmt.Sprintf("canary pods: %d of %d ready, stable pods: %d of %d ready",
+			canary.ready(ClassCanary), t.state.CanaryReplicas, stable.ready(ClassStable), t.state.StableReplicas)
 }
 
 func (t *tick) change(current, next layout) {

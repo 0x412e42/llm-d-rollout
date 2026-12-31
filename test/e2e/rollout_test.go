@@ -39,6 +39,7 @@ func TestRollouts(t *testing.T) {
 	t.Run("healthy_cold_canary_is_promoted", testPromotion)
 	t.Run("promotion_without_a_surge", testPromotionWithoutSurge)
 	t.Run("canary_that_degrades_between_replacements_is_rolled_back", testRollbackMidReplacement)
+	t.Run("rollback_without_a_rejection_keeps_the_capacity", testGradualRollback)
 	t.Run("slow_canary_is_rolled_back", func(t *testing.T) {
 		testRollback(t, "slow", `{"latencies":{"inter-token-latency":"15ms"}}`, "ITL")
 	})
@@ -83,7 +84,7 @@ func testPromotion(t *testing.T) {
 	p.killController()
 	p.WaitForStatus(10*time.Minute, promoted)
 
-	observed.assert(5, 4)
+	observed.assert(5, 4, 1)
 	p.AssertReplicas(map[string]int32{"sim-v1": 0, "sim-v2": 4})
 	p.assertStrayUnused("v2")
 	p.AssertNoEvent("RouterNotFound")
@@ -106,7 +107,7 @@ func testPromotionWithoutSurge(t *testing.T) {
 	p.StartRollout("sim-v2")
 	p.WaitForStatus(20*time.Minute, promoted)
 
-	observed.assert(4, 3)
+	observed.assert(4, 3, 1)
 	p.AssertReplicas(map[string]int32{"sim-v1": 0, "sim-v2": 4})
 	p.assertNoFailures()
 }
@@ -125,6 +126,30 @@ func testRollbackMidReplacement(t *testing.T) {
 	}
 	p.AssertReplicas(map[string]int32{"sim-v1": 4, "sim-v2": 0})
 	p.waitForDeployment("sim-v1")
+	p.assertNoFailures()
+}
+
+func testGradualRollback(t *testing.T) {
+	t.Parallel()
+	p := newPool(t, "gradual-rollback", fourPods(chats))
+	const healthCheck = 1
+	p.UpdateSpec(func(s *v1alpha1.InferenceCanarySpec) {
+		analyze := s.Steps[1]
+		analyze.Analyze.Timeout = metav1.Duration{Duration: 2 * time.Minute}
+		s.Steps = []v1alpha1.Step{{SetWeight: new(int32(75))}, analyze}
+	})
+	observed := p.observeReplacement()
+	p.StartRollout("sim-v2")
+	p.WaitForStatus(15*time.Minute, reached(healthCheck))
+	p.load.active.Store(1)
+	p.WaitForPhase(8*time.Minute, "RolledBack")
+
+	observed.assert(5, 4, 0)
+	if status := p.Status(); status.RollbackCause != "InsufficientData" || status.Rejected != nil {
+		t.Errorf("cause = %s, rejected = %v; want InsufficientData without a rejection", status.RollbackCause, status.Rejected)
+	}
+	p.AssertReplicas(map[string]int32{"sim-v1": 4, "sim-v2": 0})
+	p.AssertNoEvent("RollbackNotAcknowledged")
 	p.assertNoFailures()
 }
 

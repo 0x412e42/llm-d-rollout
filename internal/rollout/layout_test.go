@@ -79,12 +79,49 @@ func assertChange(t *testing.T, spec Spec, current, next layout) {
 	if next.pods() > spec.maxPods() || next.pods() < spec.maxPods()-1 {
 		t.Fatalf("%+v to %+v: %d pods, want %d or one less", current, next, next.pods(), spec.maxPods())
 	}
-	if next.split != SplitPods && next.stable == 0 && next.share() < 1 {
+	// A pod that was just added is not Ready yet.
+	if next.split != SplitPods && min(current.stable, next.stable) == 0 && next.share() < 1 && current.canary > 0 {
 		t.Fatalf("%+v to %+v: nothing serves the share of stable", current, next)
 	}
 	unlisted := current.split == SplitPods || next.split == SplitPods
 	if current.split != next.split && unlisted && current.share() != next.share() {
 		t.Fatalf("%+v to %+v: the share jumps", current, next)
+	}
+}
+
+// A rollback can begin at any layout on the way to a weight.
+func TestReturnFromEveryLayoutKeepsServing(t *testing.T) {
+	for pods := 1; pods <= 5; pods++ {
+		for maxSurge := range 2 {
+			if pods+maxSurge < 2 {
+				continue
+			}
+			spec := layoutSpec(pods, maxSurge)
+			t.Run(fmt.Sprintf("%d_pods_surge_%d", pods, maxSurge), func(t *testing.T) {
+				for weight := 1; weight <= 100; weight++ {
+					target := spec.layoutFor(weight)
+					for from := spec.layoutFor(0); from != target; {
+						from = from.next(target, spec.maxPods())
+						assertReturn(t, spec, from)
+					}
+				}
+			})
+		}
+	}
+}
+
+func assertReturn(t *testing.T, spec Spec, from layout) {
+	t.Helper()
+	target := spec.layoutFor(0)
+	assertMove(t, spec, from, target)
+	for current := from; current != target; current = current.next(target, spec.maxPods()) {
+		serving := current.stable
+		if current.share() > 0 {
+			serving += current.canary
+		}
+		if want := spec.maxPods() - 1; serving < want {
+			t.Fatalf("from %+v: %d pods serve at %+v, want %d", from, serving, current, want)
+		}
 	}
 }
 
