@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"math"
 	"slices"
 	"testing"
 	"time"
@@ -36,8 +37,8 @@ func (p *pool) observeReplacement() *observer {
 			case <-p.T.Context().Done():
 				return
 			case <-ticker.C:
-				o.countPods(p)
 				o.readShare(p, router)
+				o.countPods(p)
 			}
 		}
 	}()
@@ -49,7 +50,8 @@ func (o *observer) countPods(p *pool) {
 	if err := kube.List(p.T.Context(), &pods, client.InNamespace(p.Name), client.HasLabels{"revision"}); err != nil {
 		return
 	}
-	running, ready := 0, 0
+	running, serving := 0, 0
+	canaryServes := len(o.shares) > 0 && o.shares[len(o.shares)-1] > 0
 	for _, pod := range pods.Items {
 		// The containers of a finished pod have exited, so it holds no GPU.
 		finished := pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed
@@ -57,13 +59,14 @@ func (o *observer) countPods(p *pool) {
 			continue
 		}
 		running++
-		if pod.DeletionTimestamp.IsZero() && slices.ContainsFunc(pod.Status.Conditions, func(c corev1.PodCondition) bool {
+		hasTraffic := pod.Labels["revision"] == "v1" || canaryServes
+		if hasTraffic && pod.DeletionTimestamp.IsZero() && slices.ContainsFunc(pod.Status.Conditions, func(c corev1.PodCondition) bool {
 			return c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue
 		}) {
-			ready++
+			serving++
 		}
 	}
-	o.most, o.fewest = max(o.most, running), min(o.fewest, ready)
+	o.most, o.fewest = max(o.most, running), min(o.fewest, serving)
 }
 
 func (o *observer) readShare(p *pool, router string) {
@@ -86,20 +89,20 @@ func (o *observer) record(share float64) {
 	}
 }
 
-// assert expects the share to rise by at most one of 4 pods at a time.
-func (o *observer) assert(mostPods, fewestReady int) {
+// assert expects the share to change by at most one of 4 pods at a time.
+func (o *observer) assert(mostPods, fewestServing int, lastShare float64) {
 	o.t.Helper()
 	close(o.stop)
 	<-o.done
-	if o.most != mostPods || o.fewest != fewestReady {
-		o.t.Errorf("at most %d pods and at least %d ready, want %d and %d", o.most, o.fewest, mostPods, fewestReady)
+	if o.most != mostPods || o.fewest != fewestServing {
+		o.t.Errorf("at most %d pods and at least %d serving, want %d and %d", o.most, o.fewest, mostPods, fewestServing)
 	}
 	o.t.Logf("canary shares: %.3f", o.shares)
-	if len(o.shares) == 0 || o.shares[len(o.shares)-1] != 1 {
-		o.t.Fatalf("shares = %.3f, want them to end at 1", o.shares)
+	if len(o.shares) == 0 || o.shares[len(o.shares)-1] != lastShare {
+		o.t.Fatalf("shares = %.3f, want them to end at %.0f", o.shares, lastShare)
 	}
 	for i := 1; i < len(o.shares); i++ {
-		if step := o.shares[i] - o.shares[i-1]; step < 0 || step > 0.25+1e-6 {
+		if step := o.shares[i] - o.shares[i-1]; math.Abs(step) > 0.25+1e-6 || lastShare == 1 && step < 0 {
 			o.t.Errorf("the share jumps from %.3f to %.3f", o.shares[i-1], o.shares[i])
 		}
 	}

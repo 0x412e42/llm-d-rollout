@@ -53,6 +53,16 @@ func (l layout) pods() int {
 
 // next returns the layout one change closer to target, or l once it is reached.
 func (l layout) next(target layout, maxPods int) layout {
+	switch {
+	case l.split == SplitHandover && l.stable == 0:
+		// Any other change would list a share for stable before it has a pod.
+		l.split = SplitPods
+		return l
+	case target.canary == 0 && l.stable < target.stable && l.pods() < maxPods:
+		// Stable is complete before the last canary pod loses its traffic.
+		l.stable++
+		return l
+	}
 	if l.split != target.split {
 		return l.towardsSplit(target, maxPods)
 	}
@@ -71,9 +81,9 @@ func (l layout) next(target layout, maxPods int) layout {
 	return l
 }
 
-// towardsSplit changes the split at one canary pod in a pool of the target size:
-// every percent below one pod is less than the share of that pod, so the share
-// never moves away from the target.
+// towardsSplit changes the split at one canary pod. If the canary already has
+// traffic, the pool shrinks to the target size first: any percent below one pod is
+// less than the share of that pod, so the share does not fall.
 func (l layout) towardsSplit(target layout, maxPods int) layout {
 	switch {
 	case l.split == SplitHandover:
@@ -85,7 +95,8 @@ func (l layout) towardsSplit(target layout, maxPods int) layout {
 	case target.split == SplitPods && target.stable == 0 && target.canary == 1 && l.percent < 100:
 		// The only stable pod may leave once it gets no traffic.
 		l.percent = 100
-	case target.split == SplitPods && l.pods() > target.pods():
+	case target.split == SplitPods && l.pods() > target.pods() && l.percent > 0:
+		// A canary pod without traffic does not replace the stable one yet.
 		l.stable--
 	default:
 		l.split, l.percent = SplitHandover, 0

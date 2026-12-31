@@ -56,7 +56,7 @@ scope becomes stable; if there are several, the one whose pods carry
 | `Progressing` | Steps run. `setWeight` finishes when the pods are Ready and every EPP replica reports the share they should have. |
 | `Promoting` | Canary pods replace the remaining stable pods. |
 | `Switching` | Canary pods become stable, then the canary share is removed. |
-| `RollingBack` | The share goes to 0, stable scales back to `stableReplicas`, and the canary scales to 0. See [Rollback](#rollback). |
+| `RollingBack` | Stable gets its pods and all traffic back, and the canary scales to 0. See [Rollback](#rollback). |
 
 Each reconcile carries out the effects of the phase in `status`, then records at
 most one decision. The next reconcile acts on it, so a restart at any point
@@ -106,16 +106,27 @@ A new `stableReplicas` applies from the next `setWeight` or promotion.
 
 ### Rollback
 
-1. The canary goes back into `percent` with 0, so stable gets all traffic at once, even if
-   it has few pods left. Those can be overloaded until the others are Ready. If stable has
-   no Ready pod, the canary keeps its traffic until there is one.
+The path depends on `status.rollbackCause`. If the cause rejects the version, the canary may
+be bad and loses its traffic at once:
+
+1. The canary goes back into `percent` with 0, so stable gets all traffic, even if it has few
+   pods left. Those can be overloaded until the others are Ready. If stable has no Ready pod,
+   the canary keeps its traffic until there is one.
 2. Stable scales to `stableReplicas`.
 3. Once EPP confirms the share of 0, the canary scales to 0. This does not wait for
    the new stable pods: they may need the GPUs of the canary, which no longer gets traffic.
 
-If EPP does not confirm within 2 minutes, it may still use the canary. The canary then gives
-up its pods one by one as stable pods become Ready, and the rest after `progressTimeout`,
-with the event `RollbackNotAcknowledged`. The rollback does not wait for a warm stable cache.
+The other causes, listed [below](#holds-and-warm-up), say nothing against the canary, so it
+helps to serve until stable is back. The replacements run in reverse, one at a time: with
+`maxSurge: 1`, a stable pod is Ready before a canary pod leaves. At least `stableReplicas`
+pods serve, or one less with `maxSurge: 0`. There are no warm-up or health checks in between.
+If the pods of a change are not Ready within `progressTimeout`, or the canary has no Ready pod
+left, the rollback continues on the first path.
+
+If EPP does not confirm a share within 2 minutes, the event `RollbackNotAcknowledged` reports
+it, and the rest of the rollback does not wait for EPP. It may then still use the canary, so on
+the first path the canary gives up its pods one by one as stable pods become Ready, and the
+rest after `progressTimeout`. No rollback waits for a warm stable cache.
 
 ### Holds and warm-up
 

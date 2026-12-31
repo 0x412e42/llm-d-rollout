@@ -263,7 +263,7 @@ func TestStatusRoundTripKeepsState(t *testing.T) {
 		Step: 1, StepsHash: "h", StepStartedAt: at, AppliedPercent: 10,
 		Split: rollout.SplitPods, CanaryReplicas: 1, StableReplicas: 9, Replacement: rollout.ReplacementChecking, AckedAt: at, WarmedAt: at, PausedAt: at,
 		LastSampleAt: at, Samples: 3, Failures: 2, Inconclusive: 1, ObservedShare: &share,
-		RollbackCause: rollout.CauseAborted, Reason: "r",
+		RollbackCause: rollout.CauseAborted, Reason: "r", RollbackUnacknowledged: true,
 		StableInstances: []rollout.Instance{{Name: "p", UID: "u", Restarts: 1}}, StableSince: at,
 		DisruptedAt: at, StableHitRate: new(0.57), BelowStableSince: at,
 		RouterInstances: []rollout.Instance{{Name: "r", UID: "v", Restarts: 2}}, RouterRestartedAt: at,

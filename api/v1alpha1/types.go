@@ -303,6 +303,9 @@ type InferenceCanaryStatus struct {
 	RollbackCause string `json:"rollbackCause,omitempty"`
 	// Reason describes the last rollback in detail.
 	Reason string `json:"reason,omitempty"`
+	// RollbackUnacknowledged is set once EPP did not confirm a share in time, and
+	// the rollback no longer waits for it.
+	RollbackUnacknowledged bool `json:"rollbackUnacknowledged,omitempty"`
 
 	Stable   *RevisionStatus `json:"stable,omitempty"`
 	Canary   *RevisionStatus `json:"canary,omitempty"`
@@ -326,7 +329,8 @@ type InferenceCanaryStatus struct {
 	StableReplicas int32 `json:"stableReplicas,omitempty"`
 	// Replacement is Unchecked if no analysis has passed since the last change of
 	// the pods or the share, and WarmingUp or Checking while the check between two
-	// replacements runs.
+	// replacements runs. During a rollback, it is Checking while EPP has to confirm
+	// the share.
 	Replacement string `json:"replacement,omitempty"`
 	// ObservedShare is the canary's fraction of requests, before overflow, in the
 	// last sample with enough of them. It is a diagnostic: with affinity it

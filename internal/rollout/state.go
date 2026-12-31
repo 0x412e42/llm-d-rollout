@@ -127,6 +127,8 @@ type State struct {
 
 	RollbackCause RollbackCause
 	Reason        string
+	// RollbackUnacknowledged means that the router stopped confirming shares.
+	RollbackUnacknowledged bool
 }
 
 type Event struct {
