@@ -9,9 +9,8 @@ import (
 )
 
 func (t *tick) detectDisruption(ctx context.Context) error {
-	stable := t.snapshot.Deployments[t.state.Stable.Deployment]
 	var started []string
-	for _, pod := range stable.Pods {
+	for _, pod := range t.stable.Pods {
 		if !slices.Contains(t.state.StableInstances, pod.Instance) {
 			started = append(started, pod.Name)
 		}
@@ -19,17 +18,17 @@ func (t *tick) detectDisruption(ctx context.Context) error {
 	if len(started) == 0 {
 		return nil
 	}
-	return t.recordDisruption(ctx, stable, started)
+	return t.recordDisruption(ctx, started)
 }
 
-func (t *tick) recordDisruption(ctx context.Context, stable Deployment, started []string) error {
+func (t *tick) recordDisruption(ctx context.Context, started []string) error {
 	if t.state.DisruptedAt.IsZero() {
-		if err := t.recordStableHitRate(ctx, stable.Version); err != nil {
+		if err := t.recordStableHitRate(ctx, t.stable.Version); err != nil {
 			return err
 		}
 		t.state.DisruptedAt = t.now
 	}
-	t.state.StableInstances = stable.instances()
+	t.state.StableInstances = t.stable.instances()
 	t.state.StableSince = t.now
 	t.warn("StableDisrupted", "stable pods started with a cold cache: "+strings.Join(started, ", "))
 	return nil
@@ -53,8 +52,7 @@ func (t *tick) waitForWarmStable(ctx context.Context) error {
 		t.rollBack(CauseStableWarmUpFailed, fmt.Sprintf("the stable cache did not warm up within %s", t.spec.DisruptionTimeout))
 		return nil
 	}
-	stable := t.snapshot.Deployments[t.state.Stable.Deployment]
-	if slices.ContainsFunc(stable.Pods, func(p Pod) bool { return !p.Ready }) {
+	if slices.ContainsFunc(t.stable.Pods, func(p Pod) bool { return !p.Ready }) {
 		// The pod is cold once it is Ready, however long it takes to start.
 		t.state.StableSince = t.now
 		t.wait("stable pods to become ready")
@@ -89,8 +87,7 @@ func (t *tick) observe(ctx context.Context, since, deadline time.Time, target st
 }
 
 func (t *tick) stableWarmedUp(ctx context.Context) (bool, error) {
-	stable := t.snapshot.Deployments[t.state.Stable.Deployment]
-	hitRate, settled, err := t.settledHitRate(ctx, stable.subject())
+	hitRate, settled, err := t.settledHitRate(ctx, t.stable.subject())
 	return settled && hitRate >= requiredHitRate(t.state.StableHitRate, t.spec.Limits.MinHitRatePercent), err
 }
 

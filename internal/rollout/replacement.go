@@ -57,11 +57,9 @@ func (t *tick) settled(ctx context.Context) (bool, error) {
 }
 
 func (t *tick) podsReady() (ready bool, counts string) {
-	canary := t.snapshot.Deployments[t.state.Canary.Deployment]
-	stable := t.snapshot.Deployments[t.state.Stable.Deployment]
-	return canary.runs(ClassCanary, t.state.CanaryReplicas) && stable.runs(ClassStable, t.state.StableReplicas),
+	return t.canary.runs(ClassCanary, t.state.CanaryReplicas) && t.stable.runs(ClassStable, t.state.StableReplicas),
 		fmt.Sprintf("canary pods: %d of %d ready, stable pods: %d of %d ready",
-			canary.ready(ClassCanary), t.state.CanaryReplicas, stable.ready(ClassStable), t.state.StableReplicas)
+			t.canary.ready(ClassCanary), t.state.CanaryReplicas, t.stable.ready(ClassStable), t.state.StableReplicas)
 }
 
 func (t *tick) change(current, next layout) {
@@ -128,7 +126,7 @@ func (t *tick) warmUpReplacement(ctx context.Context) error {
 }
 
 func (t *tick) canarySettled(ctx context.Context) (bool, error) {
-	_, settled, err := t.settledHitRate(ctx, t.snapshot.Deployments[t.state.Canary.Deployment].subject())
+	_, settled, err := t.settledHitRate(ctx, t.canary.subject())
 	return settled, err
 }
 

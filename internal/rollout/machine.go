@@ -40,6 +40,7 @@ func (m Machine) Tick(ctx context.Context, spec Spec, state State) (Outcome, err
 	}
 	state.History = slices.Clone(state.History)
 	t := &tick{Machine: m, spec: spec, state: state, snapshot: snapshot, now: m.Now()}
+	t.resolve()
 	if err := t.run(ctx); err != nil {
 		return Outcome{State: state, UnlabeledPods: t.out.UnlabeledPods}, err
 	}
@@ -52,8 +53,22 @@ type tick struct {
 	spec     Spec
 	state    State
 	snapshot Snapshot
+	stable   Deployment
+	canary   Deployment
 	now      time.Time
 	out      Outcome
+}
+
+func (t *tick) resolve() {
+	t.stable = t.deploymentOf(t.state.Stable)
+	t.canary = t.deploymentOf(t.state.Canary)
+}
+
+func (t *tick) deploymentOf(revision *Revision) Deployment {
+	if revision == nil {
+		return Deployment{}
+	}
+	return t.snapshot.Deployments[revision.Deployment]
 }
 
 func (t *tick) run(ctx context.Context) error {
@@ -242,6 +257,7 @@ func (t *tick) adopt(deployment Deployment) {
 	}
 	revision := deployment.revision()
 	t.state.Stable = &revision
+	t.resolve()
 	t.state.Phase = PhaseStable
 	t.decide("StableAdopted", fmt.Sprintf("Deployment %s is stable: %s", revision.Deployment, &revision))
 }
@@ -251,16 +267,15 @@ func (t *tick) idle(ctx context.Context) error {
 	if err := t.pruneHistory(ctx); err != nil {
 		return err
 	}
-	stable, stableExists := t.snapshot.Deployments[t.state.Stable.Deployment]
-	if !stableExists {
+	if !t.stable.exists() {
 		t.block(fmt.Sprintf("stable Deployment %s not found in the screener scope", t.state.Stable.Deployment))
 		return nil
 	}
-	revision := stable.revision()
+	revision := t.stable.revision()
 	t.state.Stable = &revision
-	if t.spec.CanaryDeployment == stable.Name {
+	if t.spec.CanaryDeployment == t.stable.Name {
 		t.state.Phase = PhaseStable
-		t.out.Message = fmt.Sprintf("version %s is stable", stable.Version)
+		t.out.Message = fmt.Sprintf("version %s is stable", t.stable.Version)
 		return nil
 	}
 	canary, canaryExists := t.snapshot.Deployments[t.spec.CanaryDeployment]
@@ -272,33 +287,33 @@ func (t *tick) idle(ctx context.Context) error {
 	case t.state.Phase == PhaseRolledBack && t.state.Canary.matches(canary):
 		t.out.Message = fmt.Sprintf("version %s was rolled back: %s; %s does not reject a version: "+
 			"to retry, set deploymentRef to %s, wait for the phase %s, and set it back",
-			canary.Version, t.state.Reason, t.state.RollbackCause, stable.Name, PhaseStable)
+			canary.Version, t.state.Reason, t.state.RollbackCause, t.stable.Name, PhaseStable)
 	case canary.Problem != "":
 		t.block(fmt.Sprintf("Deployment %s: %s", canary.Name, canary.Problem))
-	case stable.Problem != "":
-		t.block(fmt.Sprintf("Deployment %s: %s", stable.Name, stable.Problem))
-	case canary.Version == stable.Version:
+	case t.stable.Problem != "":
+		t.block(fmt.Sprintf("Deployment %s: %s", t.stable.Name, t.stable.Problem))
+	case canary.Version == t.stable.Version:
 		t.state.Phase = PhaseStable
-		t.out.Message = fmt.Sprintf("version %s is stable; Deployment %s has the same version, so there is nothing to roll out", stable.Version, canary.Name)
+		t.out.Message = fmt.Sprintf("version %s is stable; Deployment %s has the same version, so there is nothing to roll out", t.stable.Version, canary.Name)
 	case t.spec.Abort:
 		t.out.Message = "abort is set; clear it to start the rollout"
 	default:
-		t.startWithMetrics(ctx, stable, canary)
+		t.startWithMetrics(ctx, canary)
 	}
 	return nil
 }
 
-func (t *tick) startWithMetrics(ctx context.Context, stable, canary Deployment) {
-	if err := t.Metrics.Check(ctx, stable.subject(), t.spec.signals(), t.spec.Window); err != nil {
+func (t *tick) startWithMetrics(ctx context.Context, canary Deployment) {
+	if err := t.Metrics.Check(ctx, t.stable.subject(), t.spec.signals(), t.spec.Window); err != nil {
 		t.out.MetricsCheck = &MetricsCheck{Problem: err.Error()}
 		t.out.Message = "the rollout waits for metrics: " + err.Error()
 		return
 	}
 	t.out.MetricsCheck = &MetricsCheck{}
-	t.start(stable, canary)
+	t.start(canary)
 }
 
-func (t *tick) start(stable, canary Deployment) {
+func (t *tick) start(canary Deployment) {
 	history := slices.DeleteFunc(t.state.History, func(r Revision) bool { return r.Deployment == canary.Name })
 	revision := canary.revision()
 	t.state = State{
@@ -311,11 +326,12 @@ func (t *tick) start(stable, canary Deployment) {
 
 		Split:          SplitPercent,
 		CanaryReplicas: min(canary.Replicas, 1),
-		StableReplicas: stable.Replicas,
+		StableReplicas: t.stable.Replicas,
 
-		StableInstances: stable.instances(),
+		StableInstances: t.stable.instances(),
 		DisruptedAt:     t.now,
 	}
+	t.resolve()
 	if len(t.snapshot.Router) == 0 {
 		t.warn("RouterNotFound", "no Deployment with router pods mounts the EPP ConfigMap; router restarts go unnoticed until one does")
 	}
@@ -338,16 +354,15 @@ func (t *tick) prepare(ctx context.Context) error {
 }
 
 func (t *tick) interruption() (cause RollbackCause, message string) {
-	canary, exists := t.snapshot.Deployments[t.state.Canary.Deployment]
 	switch {
 	case t.spec.Abort:
 		return CauseAborted, "abort was requested"
 	case t.spec.CanaryDeployment != t.state.Canary.Deployment:
 		return CauseSuperseded, fmt.Sprintf("the canary changed to %s", t.spec.CanaryDeployment)
-	case !exists:
+	case !t.canary.exists():
 		return CauseCanaryMissing, fmt.Sprintf("Deployment %s is gone", t.state.Canary.Deployment)
-	case canary.Version != t.state.Canary.Version:
-		return CauseSuperseded, fmt.Sprintf("the canary version changed to %s", canary.Version)
+	case t.canary.Version != t.state.Canary.Version:
+		return CauseSuperseded, fmt.Sprintf("the canary version changed to %s", t.canary.Version)
 	default:
 		return "", ""
 	}

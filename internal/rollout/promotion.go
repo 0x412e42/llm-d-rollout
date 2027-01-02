@@ -15,6 +15,7 @@ func (t *tick) promote(ctx context.Context) error {
 	t.state.Previous = t.state.Stable
 	t.state.Stable = t.state.Canary
 	t.state.Canary = nil
+	t.resolve()
 	t.state.setLayout(layout{split: SplitPercent, stable: t.state.CanaryReplicas})
 	t.state.ObservedShare = nil
 	t.decide("TrafficSwitched", fmt.Sprintf("%s becomes stable", t.state.Stable))

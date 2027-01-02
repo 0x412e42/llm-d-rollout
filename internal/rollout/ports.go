@@ -113,6 +113,10 @@ type Protection struct {
 	TemplateChange bool
 }
 
+func (d Deployment) exists() bool {
+	return d.Name != ""
+}
+
 func (d Deployment) ready(class Class) int {
 	count := 0
 	for _, pod := range d.Pods {

@@ -100,12 +100,11 @@ func (t *tick) warmUp(ctx context.Context, step Analyze) error {
 		t.waitUntil(earlier(next, deadline), t.warmUpTarget(minPercent))
 		return nil
 	}
-	canary := t.snapshot.Deployments[t.state.Canary.Deployment]
-	hitRate, settled, err := t.settledHitRate(ctx, canary.subject())
+	hitRate, settled, err := t.settledHitRate(ctx, t.canary.subject())
 	if err != nil {
 		return err
 	}
-	stableHitRate, err := t.averageHitRate(ctx, t.snapshot.Deployments[t.state.Stable.Deployment].subject())
+	stableHitRate, err := t.averageHitRate(ctx, t.stable.subject())
 	if err != nil {
 		return err
 	}
@@ -193,9 +192,7 @@ func (t *tick) analyze(ctx context.Context, step Analyze) (passed bool, err erro
 		return false, nil
 	}
 	check := t.spec.Checks[step.Check]
-	stable := t.snapshot.Deployments[t.state.Stable.Deployment]
-	canary := t.snapshot.Deployments[t.state.Canary.Deployment]
-	comparison, err := t.Metrics.Compare(ctx, stable.subject(), canary.subject(), check.signals(), t.spec.Window)
+	comparison, err := t.Metrics.Compare(ctx, t.stable.subject(), t.canary.subject(), check.signals(), t.spec.Window)
 	if err != nil {
 		return false, fmt.Errorf("compare versions: %w", err)
 	}

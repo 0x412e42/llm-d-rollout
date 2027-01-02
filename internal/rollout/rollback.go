@@ -38,7 +38,7 @@ func (t *tick) restoreStable() {
 // makeRoomForStable lets one more stable pod start even if the cluster has no room
 // beyond the pool, so a canary that must keep running cannot block stable.
 func (t *tick) makeRoomForStable() {
-	ready := t.snapshot.Deployments[t.state.Stable.Deployment].ready(ClassStable)
+	ready := t.stable.ready(ClassStable)
 	room := t.state.StableReplicas + t.spec.Replacement.MaxSurge - ready - 1
 	t.state.CanaryReplicas = min(t.state.CanaryReplicas, max(0, room))
 }
@@ -47,8 +47,8 @@ func (t *tick) makeRoomForStable() {
 // if the canary got nothing and stable had no Ready pod.
 func (t *tick) onlyCanaryServes() bool {
 	return t.state.layout().share() > 0 &&
-		t.snapshot.Deployments[t.state.Canary.Deployment].ready(ClassCanary) > 0 &&
-		t.snapshot.Deployments[t.state.Stable.Deployment].ready(ClassStable) == 0
+		t.canary.ready(ClassCanary) > 0 &&
+		t.stable.ready(ClassStable) == 0
 }
 
 func (t *tick) withdrawTraffic() {
@@ -97,7 +97,7 @@ func (t *tick) returnPods(ctx context.Context) error {
 
 func (t *tick) waitForReturnedPods() {
 	ready, counts := t.podsReady()
-	canaryGone := t.snapshot.Deployments[t.state.Canary.Deployment].ready(ClassCanary) == 0
+	canaryGone := t.canary.ready(ClassCanary) == 0
 	switch {
 	case ready:
 		// The timeout of the router starts once the pods are Ready.
@@ -155,7 +155,7 @@ func (t *tick) removeCanary(ctx context.Context) error {
 }
 
 func (t *tick) stableStillGrows() bool {
-	ready := t.snapshot.Deployments[t.state.Stable.Deployment].ready(ClassStable)
+	ready := t.stable.ready(ClassStable)
 	return ready < t.state.StableReplicas && t.now.Sub(t.state.StepStartedAt) < t.spec.ProgressTimeout
 }
 

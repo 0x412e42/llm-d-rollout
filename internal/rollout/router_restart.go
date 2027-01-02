@@ -53,8 +53,8 @@ func (t *tick) waitForWarmRouter(ctx context.Context) error {
 }
 
 func (t *tick) hitRatesSettled(ctx context.Context) (bool, error) {
-	for _, revision := range []*Revision{t.state.Canary, t.state.Stable} {
-		_, settled, err := t.settledHitRate(ctx, t.snapshot.Deployments[revision.Deployment].subject())
+	for _, deployment := range []Deployment{t.canary, t.stable} {
+		_, settled, err := t.settledHitRate(ctx, deployment.subject())
 		if err != nil || !settled {
 			return false, err
 		}

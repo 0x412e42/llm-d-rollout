@@ -220,6 +220,7 @@ func TestChangedPoolSizeAppliesToTheNextWeight(t *testing.T) {
 func (r *run) rollBack(cause RollbackCause) {
 	t := &tick{Machine: Machine{Now: func() time.Time { return r.pool.now }}, spec: r.spec, state: r.state, now: r.pool.now}
 	t.snapshot, _ = r.pool.Snapshot(r.pool.t.Context())
+	t.resolve()
 	t.rollBack(cause, "test")
 	r.state = t.state
 }
