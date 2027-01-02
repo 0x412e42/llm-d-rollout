@@ -210,6 +210,9 @@ type Metrics struct {
 	// +kubebuilder:default=vllm
 	// +kubebuilder:validation:MinLength=1
 	Profile string `json:"profile,omitempty"`
+	// Signals adds PromQL queries to the profile, or replaces those of the same name.
+	// They use the same template variables. An empty query removes the signal.
+	Signals map[string]string `json:"signals,omitempty"`
 }
 
 type Analysis struct {
@@ -249,7 +252,7 @@ type Check map[string]Criterion
 // Criterion bounds how much worse a signal may be on the canary than on stable. In
 // a criterion of a preset, fields that are not set keep their value.
 type Criterion struct {
-	// Signal is a signal of the metrics profile.
+	// Signal is a signal of the metrics profile or of metrics.signals.
 	// +kubebuilder:validation:MinLength=1
 	Signal string `json:"signal,omitempty"`
 	// Quantile is required if the query of the signal uses {{.Quantile}}, and not

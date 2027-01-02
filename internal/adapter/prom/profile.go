@@ -54,7 +54,7 @@ func ParseProfiles(content []byte) (Profiles, error) {
 	profiles := Profiles{}
 	var problems []error
 	for name, queries := range definitions {
-		profile, err := newProfile(queries)
+		profile, err := Profile{}.With(queries)
 		if err != nil {
 			problems = append(problems, fmt.Errorf("metrics profile %s: %w", name, err))
 		}
@@ -63,11 +63,28 @@ func ParseProfiles(content []byte) (Profiles, error) {
 	return profiles, errors.Join(problems...)
 }
 
-func newProfile(queries map[string]string) (Profile, error) {
-	profile := Profile{}
+// Select returns the named profile with queries merged over it.
+func (p Profiles) Select(name string, queries map[string]string) (Profile, error) {
+	profile, known := p[name]
+	if !known {
+		return nil, fmt.Errorf("the controller has no metrics profile %q", name)
+	}
+	merged, err := profile.With(queries)
+	if err != nil {
+		return nil, fmt.Errorf("metrics.signals: %w", err)
+	}
+	return merged, nil
+}
+
+// With returns a copy of the profile with queries added or replaced. An empty query
+// removes the signal.
+func (p Profile) With(queries map[string]string) (Profile, error) {
+	merged := Profile{}
+	maps.Copy(merged, p)
 	var problems []error
 	for _, signal := range slices.Sorted(maps.Keys(queries)) {
 		if queries[signal] == "" {
+			delete(merged, signal)
 			continue
 		}
 		parsed, err := parseQuery(signal, queries[signal])
@@ -75,17 +92,17 @@ func newProfile(queries map[string]string) (Profile, error) {
 			problems = append(problems, err)
 			continue
 		}
-		profile[signal] = parsed
+		merged[signal] = parsed
 	}
-	if queries[Requests] == "" {
+	if !merged.Defines(Requests) && queries[Requests] == "" {
 		problems = append(problems, fmt.Errorf("signal %s is required", Requests))
 	}
 	for _, signal := range []string{Requests, HitRate} {
-		if profile[signal].usesQuantile {
+		if merged[signal].usesQuantile {
 			problems = append(problems, fmt.Errorf("signal %s must not use {{.Quantile}}", signal))
 		}
 	}
-	return profile, errors.Join(problems...)
+	return merged, errors.Join(problems...)
 }
 
 // parseQuery renders the query, because only that finds unknown variables.

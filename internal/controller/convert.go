@@ -17,7 +17,7 @@ import (
 	"llm-d-rollout/internal/rollout/layout"
 )
 
-func toSpec(in v1alpha1.InferenceCanarySpec, profiles prom.Profiles, presets Presets) rollout.Spec {
+func toSpec(in v1alpha1.InferenceCanarySpec, profile rollout.MetricsProfile, presets Presets) rollout.Spec {
 	spec := rollout.Spec{
 		CanaryDeployment: in.Canary.DeploymentRef.Name,
 		StableReplicas:   int(in.StableReplicas),
@@ -29,7 +29,7 @@ func toSpec(in v1alpha1.InferenceCanarySpec, profiles prom.Profiles, presets Pre
 		ProgressTimeout:   in.ProgressTimeout.Duration,
 		DisruptionTimeout: in.StableDisruption.Timeout.Duration,
 		Window:            in.Analysis.Window.Duration,
-		Profile:           toMetricsProfile(in.Metrics.Profile, profiles),
+		Profile:           profile,
 		Checks:            toChecks(in, presets),
 		Limits: judge.Limits{
 			OverflowPercent:        int(ptr.Deref(in.Analysis.MaxOverflowPercent, 0)),
@@ -48,9 +48,11 @@ func toSpec(in v1alpha1.InferenceCanarySpec, profiles prom.Profiles, presets Pre
 	return spec
 }
 
-func toMetricsProfile(name string, profiles prom.Profiles) rollout.MetricsProfile {
-	profile, known := profiles[name]
-	return rollout.MetricsProfile{Name: name, Known: known, HitRate: profile.Defines(prom.HitRate), Signals: profile.Signals()}
+func toMetricsProfile(name string, queries prom.Profile, problem error) rollout.MetricsProfile {
+	if problem != nil {
+		return rollout.MetricsProfile{Name: name, Problem: problem.Error()}
+	}
+	return rollout.MetricsProfile{Name: name, HitRate: queries.Defines(prom.HitRate), Signals: queries.Signals()}
 }
 
 func toStep(in v1alpha1.Step, presets Presets) rollout.Step {

@@ -334,7 +334,7 @@ The latency of whole requests depends on the length of the answers, so it suits 
 that get similar requests. To use the criterion in every InferenceCanary, add it to
 `analysisPresets.Latency.criteria` of the chart values instead.
 
-A spec with an unknown check, or a criterion that does not fit the profile, sets `Degraded`
+A spec with an unknown check, or a criterion that does not fit the signals, sets `Degraded`
 and names the problem. The controller refuses to start with a preset that is invalid or fits
 no profile.
 
@@ -390,7 +390,33 @@ of a stable pod can then hold the rollout until `stableDisruption.timeout`, alth
 does not affect the comparison.
 
 A change of the profiles or presets restarts the controller, which refuses to start with an invalid
-one.
+one. To add or replace a query for one InferenceCanary without that, set it in
+`spec.metrics.signals`, which is merged over the profile:
+
+```yaml
+spec:
+  metrics:
+    profile: vllm
+    signals:
+      queueTime: >-
+        histogram_quantile({{.Quantile}}, sum by (le) (rate(vllm:request_queue_time_seconds_bucket{namespace="{{.Namespace}}",pod=~"{{.Pods}}"}[{{.Window}}])))
+  analysis:
+    checks:
+      Health:
+        queueTimeP95: {signal: queueTime, quantile: 0.95, maxIncreasePercent: 50}
+```
+
+The template variables and the validation are those of the profiles, but an invalid query only
+sets `Degraded` and blocks this InferenceCanary until it is fixed; a rollback still finishes.
+An empty query removes the signal, like `null` in a profile. A change applies from the next
+sample, also during a rollout.
+
+The queries run with the Prometheus access of the controller. A query without
+`{{.Namespace}}` can read the metrics of other namespaces, so whoever may edit an
+InferenceCanary can as well. In a trusted cluster that is fine; otherwise, put
+[prom-label-proxy](https://github.com/prometheus-community/prom-label-proxy) in front of
+Prometheus. The proxy does not protect the controller itself: a query is a Go template, and
+one with a huge loop can stall it or use up its memory.
 
 Before a rollout starts, the controller runs the queries of `requests`, `hitRate`, and the
 checks it will use on the pods of stable. If one

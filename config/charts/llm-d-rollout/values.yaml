@@ -11,7 +11,8 @@ prometheusURL: ""
 
 # PromQL queries for the signals that spec.metrics.profile of an InferenceCanary
 # selects. Override a single signal, add one with a name of your own for
-# analysisPresets or spec.analysis.checks, or add a profile.
+# analysisPresets or spec.analysis.checks, or add a profile. spec.metrics.signals does
+# it for one InferenceCanary.
 # Each query must return one number. A template can use only:
 #   {{.Namespace}}
 #   {{.Pods}}      regular expression that matches the pods of one version

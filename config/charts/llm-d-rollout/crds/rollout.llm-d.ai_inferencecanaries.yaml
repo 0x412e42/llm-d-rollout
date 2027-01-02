@@ -112,7 +112,8 @@ spec:
                             minimum: 0
                             type: number
                           signal:
-                            description: Signal is a signal of the metrics profile.
+                            description: Signal is a signal of the metrics profile
+                              or of metrics.signals.
                             minLength: 1
                             type: string
                         type: object
@@ -244,6 +245,13 @@ spec:
                       metricsProfiles in the values of the controller chart.
                     minLength: 1
                     type: string
+                  signals:
+                    additionalProperties:
+                      type: string
+                    description: |-
+                      Signals adds PromQL queries to the profile, or replaces those of the same name.
+                      They use the same template variables. An empty query removes the signal.
+                    type: object
                 type: object
               paused:
                 description: Paused holds the rollout at its current share.

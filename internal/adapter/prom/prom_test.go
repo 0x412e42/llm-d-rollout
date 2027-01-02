@@ -212,3 +212,43 @@ func TestInvalidProfiles(t *testing.T) {
 		})
 	}
 }
+
+func TestSelectMergesQueriesOverTheProfile(t *testing.T) {
+	profiles, err := ParseProfiles([]byte(engineProfile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	unchanged := profiles["engine"].Signals()
+	tests := map[string]struct {
+		profile string
+		queries map[string]string
+		want    map[string]bool
+		problem string
+	}{
+		"nothing_to_merge": {"engine", nil, unchanged, ""},
+		"added_replaced_and_removed": {
+			"engine",
+			map[string]string{"queue": "queue{{.Quantile}}", "ttft": "mean_ttft", HitRate: ""},
+			map[string]bool{Requests: false, ErrorRate: false, "custom": false, "ttft": false, "queue": true}, "",
+		},
+		"unknown_profile":         {"typo", nil, nil, `no metrics profile "typo"`},
+		"unknown_variable":        {"engine", map[string]string{"queue": "{{.Pod}}"}, nil, "metrics.signals: render signal queue"},
+		"malformed_template":      {"engine", map[string]string{"queue": "{{.Pods"}, nil, "metrics.signals: parse signal queue"},
+		"required_signal_removed": {"engine", map[string]string{Requests: ""}, nil, "signal requests is required"},
+		"quantile_of_a_hit_rate":  {"engine", map[string]string{HitRate: "x{{.Quantile}}"}, nil, "hitRate must not use {{.Quantile}}"},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			got, err := profiles.Select(test.profile, test.queries)
+			if test.problem == "" && err != nil || test.problem != "" && (err == nil || !strings.Contains(err.Error(), test.problem)) {
+				t.Fatalf("Select() = %v, want %q", err, test.problem)
+			}
+			if err == nil && !maps.Equal(got.Signals(), test.want) {
+				t.Errorf("signals = %v, want %v", got.Signals(), test.want)
+			}
+			if !maps.Equal(profiles["engine"].Signals(), unchanged) {
+				t.Error("the queries of one resource changed the profile for all")
+			}
+		})
+	}
+}

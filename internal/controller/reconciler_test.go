@@ -234,9 +234,9 @@ func TestMetricsReadyTellsTheLastCheck(t *testing.T) {
 
 func TestHitRateGatesFollowTheProfile(t *testing.T) {
 	tests := map[string]rollout.MetricsProfile{
-		"On":  {Known: true, HitRate: true},
-		"Off": {Known: true},
-		"":    {},
+		"On":  {HitRate: true},
+		"Off": {},
+		"":    {Problem: "unknown"},
 	}
 	for want, profile := range tests {
 		if got := hitRateGates(profile); got != want {

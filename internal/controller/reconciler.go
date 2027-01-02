@@ -82,8 +82,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, request ctrl.Request) (ctrl.
 		return ctrl.Result{}, nil
 	}
 
-	outcome, tickErr := r.tick(ctx, canary)
-	if err := r.persist(ctx, canary, outcome, tickErr); err != nil {
+	metrics := canary.Spec.Metrics
+	queries, problem := r.Profiles.Select(metrics.Profile, metrics.Signals)
+	profile := toMetricsProfile(metrics.Profile, queries, problem)
+	outcome, tickErr := r.tick(ctx, canary, queries, profile)
+	if err := r.persist(ctx, canary, profile, outcome, tickErr); err != nil {
 		if apierrors.IsConflict(err) {
 			return ctrl.Result{RequeueAfter: time.Second}, nil
 		}
@@ -97,16 +100,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, request ctrl.Request) (ctrl.
 	return ctrl.Result{RequeueAfter: outcome.RequeueAfter}, nil
 }
 
-func (r *Reconciler) tick(ctx context.Context, canary *v1alpha1.InferenceCanary) (rollout.Outcome, error) {
+func (r *Reconciler) tick(ctx context.Context, canary *v1alpha1.InferenceCanary, queries prom.Profile, profile rollout.MetricsProfile) (rollout.Outcome, error) {
 	state := toState(canary.Status)
-	machine, err := r.machine(ctx, canary)
+	machine, err := r.machine(ctx, canary, queries)
 	if err != nil {
 		return rollout.Outcome{State: state}, err
 	}
-	return machine.Tick(ctx, toSpec(canary.Spec, r.Profiles, r.Presets), state)
+	return machine.Tick(ctx, toSpec(canary.Spec, profile, r.Presets), state)
 }
 
-func (r *Reconciler) machine(ctx context.Context, canary *v1alpha1.InferenceCanary) (rollout.Machine, error) {
+func (r *Reconciler) machine(ctx context.Context, canary *v1alpha1.InferenceCanary, queries prom.Profile) (rollout.Machine, error) {
 	spec := canary.Spec
 	classValues := toClassValues(spec.ClassLabel)
 	router := &epp.Router{
@@ -139,7 +142,7 @@ func (r *Reconciler) machine(ctx context.Context, canary *v1alpha1.InferenceCana
 			Client:    r.Prometheus,
 			Namespace: canary.Namespace,
 			Screener:  screener.Name,
-			Profile:   r.Profiles[spec.Metrics.Profile],
+			Profile:   queries,
 		},
 		Workload: workload.Deployments{
 			Client:          r.Client,
@@ -156,14 +159,14 @@ func (r *Reconciler) machine(ctx context.Context, canary *v1alpha1.InferenceCana
 
 // persist relies on the resource version: a tick computed from a stale read
 // fails here instead of overwriting a newer decision.
-func (r *Reconciler) persist(ctx context.Context, canary *v1alpha1.InferenceCanary, outcome rollout.Outcome, tickErr error) error {
+func (r *Reconciler) persist(ctx context.Context, canary *v1alpha1.InferenceCanary, profile rollout.MetricsProfile, outcome rollout.Outcome, tickErr error) error {
 	before := canary.Status.DeepCopy()
 	status := &canary.Status
 	if tickErr == nil {
 		applyState(outcome.State, status)
 		status.Message = outcome.Message
 		status.UnlabeledPods = int32(outcome.UnlabeledPods)
-		status.HitRateGates = hitRateGates(toMetricsProfile(canary.Spec.Metrics.Profile, r.Profiles))
+		status.HitRateGates = hitRateGates(profile)
 		status.ObservedGeneration = canary.Generation
 	}
 	setConditions(canary, outcome, tickErr)
@@ -175,7 +178,7 @@ func (r *Reconciler) persist(ctx context.Context, canary *v1alpha1.InferenceCana
 
 func hitRateGates(profile rollout.MetricsProfile) string {
 	switch {
-	case !profile.Known:
+	case profile.Problem != "":
 		return ""
 	case profile.HitRate:
 		return "On"

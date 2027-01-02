@@ -117,6 +117,32 @@ func TestCriteriaOfTheResourceAreApplied(t *testing.T) {
 	waitForPromotion(p)
 }
 
+func TestSignalsOfTheResourceAreMergedOverTheProfile(t *testing.T) {
+	t.Parallel()
+	p := newPool(t, "resource-signals")
+	p.setCanaryITL(0.05)
+	startController(t, p)
+	canary := newCanary()
+	canary.Spec.Metrics.Signals = map[string]string{"itl": "time_to_first_token{{.Pod}}"}
+	p.Create(canary)
+	p.WaitForStatus(20*time.Second, func(s v1alpha1.InferenceCanaryStatus) bool {
+		return meta.IsStatusConditionTrue(s.Conditions, "Degraded") && strings.Contains(s.Message, "metrics.signals: render signal itl")
+	})
+	p.UpdateSpec(func(s *v1alpha1.InferenceCanarySpec) {
+		s.Metrics.Signals = map[string]string{"itl": "time_to_first_token{{.Quantile}}", "queue": "inter_token_latency{{.Pods}}"}
+	})
+	p.WaitForPhase(20*time.Second, "Stable")
+	p.StartRollout("v2")
+	waitForPromotion(p)
+
+	p.UpdateSpec(func(s *v1alpha1.InferenceCanarySpec) {
+		s.Analysis.Checks = map[string]v1alpha1.Check{"Health": {"queue": {Signal: "queue", MaxIncreasePercent: new(int32(10))}}}
+	})
+	p.setCanaryITL(0.001)
+	p.StartRollout("v1")
+	p.WaitForPhase(time.Minute, "RolledBack")
+}
+
 func TestReplacedStablePodHoldsTheRollout(t *testing.T) {
 	t.Parallel()
 	p := newPool(t, "disruption")

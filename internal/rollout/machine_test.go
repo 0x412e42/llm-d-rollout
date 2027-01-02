@@ -387,7 +387,7 @@ func testSpec() Spec {
 		DisruptionTimeout: 6 * time.Hour,
 		Window:            time.Minute,
 		Profile: MetricsProfile{
-			Name: "engine", Known: true, HitRate: true, Signals: map[string]bool{"errorRate": false, "itl": true, "ttft": true},
+			Name: "engine", HitRate: true, Signals: map[string]bool{"errorRate": false, "itl": true, "ttft": true},
 		},
 		Checks: testChecks(),
 		Limits: judge.Limits{

@@ -26,7 +26,7 @@ func TestRolloutStartsOnlyWithEverySignal(t *testing.T) {
 func TestUnknownProfileHoldsTheRolloutButNotItsAbort(t *testing.T) {
 	r := newRun(t)
 	r.until(inPhase(PhaseProgressing))
-	r.spec.Profile = MetricsProfile{Name: "typo"}
+	r.spec.Profile = MetricsProfile{Problem: "no profile typo"}
 	outcome := r.tick()
 	if !outcome.Blocked || outcome.MetricsCheck == nil || !strings.Contains(outcome.MetricsCheck.Problem, "typo") {
 		t.Errorf("outcome = %+v, want it blocked by the profile", outcome)

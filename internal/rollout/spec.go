@@ -33,8 +33,8 @@ type Spec struct {
 }
 
 type MetricsProfile struct {
-	Name    string
-	Known   bool
+	Name string
+	Problem string
 	HitRate bool
 	// Signals tells for each signal whether its query needs a quantile.
 	Signals map[string]bool
@@ -104,8 +104,8 @@ func (s Spec) validateReplacement() error {
 }
 
 func (p MetricsProfile) validate() error {
-	if !p.Known {
-		return fmt.Errorf("the controller has no metrics profile %q", p.Name)
+	if p.Problem != "" {
+		return errors.New(p.Problem)
 	}
 	return nil
 }

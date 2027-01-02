@@ -98,7 +98,7 @@ func TestChecksMergePresetsAndOverrides(t *testing.T) {
 				Steps:    []v1alpha1.Step{{Analyze: &v1alpha1.Analyze{Check: "Latency"}}},
 				Analysis: v1alpha1.Analysis{Checks: test.overrides},
 			}
-			got := toSpec(spec, parseTestProfiles(t), presets).Checks
+			got := toSpec(spec, rollout.MetricsProfile{}, presets).Checks
 			if !reflect.DeepEqual(got, test.want) {
 				t.Errorf("checks = %+v, want %+v", got, test.want)
 			}
@@ -132,7 +132,7 @@ func TestWarmUpDefaultsComeFromThePreset(t *testing.T) {
 
 func TestReplacementTimeoutBoundsTheHoldsOfItsHealthCheck(t *testing.T) {
 	timeout := metav1.Duration{Duration: 7 * time.Minute}
-	spec := toSpec(v1alpha1.InferenceCanarySpec{Replacement: v1alpha1.Replacement{WarmUpTimeout: timeout}}, parseTestProfiles(t), parseTestPresets(t))
+	spec := toSpec(v1alpha1.InferenceCanarySpec{Replacement: v1alpha1.Replacement{WarmUpTimeout: timeout}}, rollout.MetricsProfile{}, parseTestPresets(t))
 	if got := spec.Replacement.HealthCheck.WarmUp.Timeout; got != timeout.Duration {
 		t.Errorf("warmUp.timeout = %s, want %s", got, timeout.Duration)
 	}
