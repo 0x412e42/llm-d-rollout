@@ -1,0 +1,5 @@
+apiVersion: v2
+name: sample-model
+description: A model server whose releases are rolled out by an InferenceCanary
+type: application
+version: 0.1.0

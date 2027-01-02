@@ -209,10 +209,6 @@ func (t *tick) classOf(deployment string) Class {
 	}
 }
 
-func (r *Revision) is(deployment string) bool {
-	return r != nil && r.Deployment == deployment
-}
-
 func (t *tick) adoptStable() {
 	var running, labeled []Deployment
 	for _, deployment := range t.snapshot.Deployments {
@@ -247,7 +243,7 @@ func (t *tick) adopt(deployment Deployment) {
 	revision := deployment.revision()
 	t.state.Stable = &revision
 	t.state.Phase = PhaseStable
-	t.decide("StableAdopted", fmt.Sprintf("%s (version %s) is stable", revision.Deployment, revision.Version))
+	t.decide("StableAdopted", fmt.Sprintf("Deployment %s is stable: %s", revision.Deployment, &revision))
 }
 
 func (t *tick) idle(ctx context.Context) error {
@@ -271,9 +267,9 @@ func (t *tick) idle(ctx context.Context) error {
 	switch {
 	case !canaryExists:
 		t.block(fmt.Sprintf("canary Deployment %s not found in the screener scope", t.spec.CanaryDeployment))
-	case t.state.Rejected != nil && *t.state.Rejected == canary.revision():
+	case t.state.Rejected.matches(canary):
 		t.out.Message = fmt.Sprintf("version %s was rolled back: %s", canary.Version, t.state.Reason)
-	case t.state.Phase == PhaseRolledBack && *t.state.Canary == canary.revision():
+	case t.state.Phase == PhaseRolledBack && t.state.Canary.matches(canary):
 		t.out.Message = fmt.Sprintf("version %s was rolled back: %s; %s does not reject a version: "+
 			"to retry, set deploymentRef to %s, wait for the phase %s, and set it back",
 			canary.Version, t.state.Reason, t.state.RollbackCause, stable.Name, PhaseStable)
@@ -282,7 +278,8 @@ func (t *tick) idle(ctx context.Context) error {
 	case stable.Problem != "":
 		t.block(fmt.Sprintf("Deployment %s: %s", stable.Name, stable.Problem))
 	case canary.Version == stable.Version:
-		t.block(fmt.Sprintf("canary and stable both have version %s", stable.Version))
+		t.state.Phase = PhaseStable
+		t.out.Message = fmt.Sprintf("version %s is stable; Deployment %s has the same version, so there is nothing to roll out", stable.Version, canary.Name)
 	case t.spec.Abort:
 		t.out.Message = "abort is set; clear it to start the rollout"
 	default:
@@ -322,7 +319,7 @@ func (t *tick) start(stable, canary Deployment) {
 	if len(t.snapshot.Router) == 0 {
 		t.warn("RouterNotFound", "no Deployment with router pods mounts the EPP ConfigMap; router restarts go unnoticed until one does")
 	}
-	t.decide("RolloutStarted", fmt.Sprintf("rolling out version %s over %s", canary.Version, t.state.Stable.Version))
+	t.decide("RolloutStarted", fmt.Sprintf("rolling out %s over %s", t.state.Canary, t.state.Stable))
 }
 
 func (t *tick) prepare(ctx context.Context) error {

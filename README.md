@@ -48,6 +48,46 @@ with zero replicas. On creation, the only running Deployment in the screener
 scope becomes stable; if there are several, the one whose pods carry
 `track: stable`.
 
+### Choosing a revision
+
+The value of `versionLabel` names a version. The controller only checks whether two
+values are equal: a canary with the version of stable starts no rollout.
+
+Derive it from what determines the behavior of the pods: the digest of the image, the
+engine args and env, and the engine config. Do not use the git commit:
+
+- Most commits do not change the model server. Each would still replace every pod and
+  drop its warm cache.
+- A repository often holds several models. A commit for one would roll out all of them.
+- The commit does not cover everything. An image rebuilt from the same commit can differ.
+
+`config/charts/sample-model` does this in the helper `model.revision`:
+
+```shell
+helm upgrade --install my-model config/charts/sample-model -n <namespace> -f my-model.yaml \
+  --set-string image.tag=<tag> --set image.digest=sha256:<digest> --set-string sourceCommit=<commit>
+```
+
+- Changed content gets a new Deployment and, if the config changed, a new immutable
+  ConfigMap. Helm keeps the earlier ones, because stable still runs on them.
+- Without `image.digest` the tag is hashed, and Helm warns: an image pushed again under
+  the same tag is not rolled out, but new pods may run it.
+- Only the reference to a Secret in `env` is hashed, not its content.
+- Other changes of the pods, such as `resources`, are refused for a deployed revision,
+  because they would restart its pods in place. Set another `revisionSalt` to roll them out,
+  or to roll out the same content again.
+- To go back, run `helm upgrade` with the earlier values. `helm rollback` would also restore
+  the number of replicas from that time.
+- The chart looks up Deployments in the cluster, which `helm template` and Argo CD cannot do.
+  They would start every revision with `stableReplicas` pods.
+- `helm uninstall` leaves the Deployments running. Delete them, and ConfigMaps no longer
+  used, by the label `app.kubernetes.io/instance`.
+
+The commit and the tag are in the annotations `rollout.llm-d.ai/source-commit` and
+`rollout.llm-d.ai/image-tag` of the Deployment. The controller shows them in events and in
+`status`, as `sourceCommit` and `imageTag`, and never decides on them. The commit is that of
+the last release with this content.
+
 ## How it works
 
 | Phase | What happens |
@@ -364,7 +404,7 @@ not 0: the canary does not count as warm, and a slow TTFT is inconclusive.
 make generate   # CRD and deepcopy; run it first in a new checkout, deepcopy is not committed
 make build      # bin/manager
 make test       # unit and integration tests with the race detector
-make verify-chart # lint the chart and validate what it renders
+make verify-chart # lint the charts and validate what they render
 make e2e        # acceptance scenarios on a k3s cluster
 make e2e-router # render test/e2e/testdata/router.yaml from the llm-d-router chart
 ```
@@ -374,7 +414,8 @@ make e2e-router # render test/e2e/testdata/router.yaml from the llm-d-router cha
   from a fake Prometheus. After a change of a profile, run
   `go test ./test/profiles -update`.
 - `test/integration` runs the controller binary with the chart's RBAC against a real
-  API server; pods and Prometheus are simulated. It needs no Docker. The first
+  API server; pods and Prometheus are simulated. It also installs releases of
+  `sample-model`. It needs no Docker. The first
   run downloads the API server and etcd.
 - `test/e2e` needs only Go and Docker. It starts k3s in a container and removes
   it afterwards. Images missing from the local Docker are pulled. `EPP_IMAGE` is

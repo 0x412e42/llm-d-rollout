@@ -1,0 +1,11 @@
+image:
+  repository: registry.example.com/engine
+  tag: v1.2.3
+  digest: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+sourceCommit: 0a1b2c3
+revisionSalt: again
+classLabel: {key: track, pending: pending}
+analysis: {minRequests: 50}
+replacement: {maxSurge: 0}
+stableDisruption: {timeout: 30m}
+promotion: {keepHistory: 2}

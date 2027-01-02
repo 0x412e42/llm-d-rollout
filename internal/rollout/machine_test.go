@@ -374,6 +374,8 @@ type run struct {
 	state  State
 	last   Outcome
 	events []string
+	// messages holds the message of the last event with each reason.
+	messages map[string]string
 }
 
 func (r *run) tick() Outcome {
@@ -395,6 +397,10 @@ func (r *run) until(done func(State) bool) {
 		r.state, r.last = outcome.State, outcome
 		for _, event := range outcome.Events {
 			r.events = append(r.events, event.Reason)
+			if r.messages == nil {
+				r.messages = map[string]string{}
+			}
+			r.messages[event.Reason] = event.Message
 		}
 		if done(r.state) {
 			return
@@ -1157,6 +1163,66 @@ func TestReturnToARetiredVersion(t *testing.T) {
 	r.until(func(s State) bool { return s.Phase == PhaseStable && s.Stable.Version == "1" })
 	if len(r.state.History) != 1 || r.state.History[0].Version != "2" {
 		t.Errorf("history = %v, want only version 2", r.state.History)
+	}
+}
+
+func TestSourceOfAVersionIsShown(t *testing.T) {
+	r := &run{pool: newPool(t), spec: testSpec()}
+	stable, canary := r.pool.deployments["v1"], r.pool.deployments["v2"]
+	stable.SourceCommit, canary.SourceCommit, canary.ImageTag = "aaa", "bbb", "v2.0"
+	r.until(promoted)
+	want := map[string]string{
+		"StableAdopted":  "Deployment v1 is stable: version 1 (commit aaa)",
+		"RolloutStarted": "rolling out version 2 (commit bbb, image tag v2.0) over version 1 (commit aaa)",
+		"Promoted":       "version 2 (commit bbb, image tag v2.0) replaced version 1 (commit aaa)",
+	}
+	for reason, message := range want {
+		if got := r.messages[reason]; got != message {
+			t.Errorf("%s = %q, want %q", reason, got, message)
+		}
+	}
+
+	canary.SourceCommit = "ccc"
+	outcome := r.tick()
+	if got := outcome.State; got.Phase != PhaseStable || got.Stable.SourceCommit != "ccc" {
+		t.Errorf("phase %s with commit %s, want Stable with the new commit", got.Phase, got.Stable.SourceCommit)
+	}
+}
+
+func TestSourceOfAVersionDecidesNothing(t *testing.T) {
+	changeSource := func(r *run) {
+		r.pool.deployments["v2"].SourceCommit, r.pool.deployments["v2"].ImageTag = "new", "new"
+	}
+	t.Run("during_a_rollout", func(t *testing.T) {
+		r := &run{pool: newPool(t), spec: testSpec()}
+		r.until(inPhase(PhaseProgressing))
+		changeSource(r)
+		r.until(promoted)
+	})
+	degradations := map[RollbackCause]func(*pool){
+		CauseAnalysisFailed: func(p *pool) { p.canaryErrors = 0.5 },
+		CauseWarmUpTimeout:  func(p *pool) { p.canaryHitRate = warmHitRate / 2 },
+	}
+	for cause, degrade := range degradations {
+		t.Run("after_"+string(cause), func(t *testing.T) {
+			r := &run{pool: newPool(t), spec: testSpec()}
+			degrade(r.pool)
+			r.until(inPhase(PhaseRolledBack))
+			changeSource(r)
+			if got := r.tick().State; got.Phase != PhaseRolledBack || got.RollbackCause != cause {
+				t.Errorf("phase %s with cause %s, want RolledBack with cause %s", got.Phase, got.RollbackCause, cause)
+			}
+		})
+	}
+}
+
+func TestVersionEqualToStableStartsNoRollout(t *testing.T) {
+	r := &run{pool: newPool(t), spec: testSpec()}
+	r.pool.deployments["v2"].Version = "1"
+	r.until(inPhase(PhaseStable))
+	outcome := r.tick()
+	if outcome.State.Phase != PhaseStable || outcome.State.Canary != nil || outcome.Blocked || len(outcome.Events) != 0 {
+		t.Errorf("outcome = %+v, want an idle stable version", outcome)
 	}
 }
 

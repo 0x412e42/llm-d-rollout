@@ -1,0 +1,27 @@
+{{- $podTemplate := include "model.podTemplate" . }}
+{{- $checksum := $podTemplate | fromYaml | toJson | sha256sum }}
+{{- include "model.checkPodTemplate" (dict "root" . "checksum" $checksum) }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "model.deploymentName" . }}
+  labels:
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    {{ .Values.versionLabel }}: {{ include "model.revision" . | quote }}
+  annotations:
+    helm.sh/resource-policy: keep
+    {{ include "model.checksumAnnotation" . }}: {{ $checksum }}
+    {{- with .Values.sourceCommit }}
+    rollout.llm-d.ai/source-commit: {{ . | quote }}
+    {{- end }}
+    {{- with .Values.image.tag }}
+    rollout.llm-d.ai/image-tag: {{ . | quote }}
+    {{- end }}
+spec:
+  replicas: {{ include "model.replicas" . }}
+  selector:
+    matchLabels:
+      {{- toYaml .Values.podLabels | nindent 6 }}
+      {{ .Values.versionLabel }}: {{ include "model.revision" . | quote }}
+  template:
+    {{- $podTemplate | nindent 4 }}

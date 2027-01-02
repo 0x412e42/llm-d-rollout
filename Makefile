@@ -2,6 +2,7 @@ CONTROLLER_GEN := go run sigs.k8s.io/controller-tools/cmd/controller-gen@v0.21.0
 HELM := go run helm.sh/helm/v4/cmd/helm@v4.3.0
 KUBECTL_VALIDATE := go run sigs.k8s.io/kubectl-validate@v0.0.4
 CHART := config/charts/llm-d-rollout
+SAMPLE_MODEL := config/charts/sample-model
 IMAGE ?= inference-canary:dev
 ROUTER_CHART ?= ../llm-d-router/config/charts/llm-d-router-standalone
 
@@ -20,10 +21,12 @@ test: generate
 
 verify-chart: generate
 	$(HELM) lint --strict $(CHART) -f $(CHART)/ci/values.yaml
+	$(HELM) lint --strict $(SAMPLE_MODEL) -f $(SAMPLE_MODEL)/ci/values.yaml
 	mkdir -p bin
 	$(HELM) template inference-canary $(CHART) -f $(CHART)/ci/values.yaml > bin/chart.yaml
+	$(HELM) template sample-model $(SAMPLE_MODEL) -f $(SAMPLE_MODEL)/ci/values.yaml > bin/sample-model.yaml
 	@# Schemas of the current cluster would replace the local CRD.
-	KUBECONFIG=/dev/null $(KUBECTL_VALIDATE) bin/chart.yaml config/samples --local-crds $(CHART)/crds
+	KUBECONFIG=/dev/null $(KUBECTL_VALIDATE) bin/chart.yaml bin/sample-model.yaml config/samples --local-crds $(CHART)/crds
 
 image:
 	docker build -t $(IMAGE) .

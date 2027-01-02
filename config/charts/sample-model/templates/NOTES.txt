@@ -1,0 +1,9 @@
+Revision {{ include "model.revision" . }} of {{ include "model.image" . }}
+
+  kubectl -n {{ .Release.Namespace }} get inferencecanary {{ .Values.name }}
+{{- if not .Values.image.digest }}
+
+WARNING: image.digest is not set, so the revision covers only the tag {{ .Values.image.tag }}.
+Tags are mutable: another image pushed under this tag gets the same revision and is not
+rolled out, but pods that start later may run it.
+{{- end }}

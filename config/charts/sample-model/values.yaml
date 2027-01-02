@@ -1,0 +1,54 @@
+# Deployments are named <name>-<revision>. The revision is a hash of image, args, env,
+# config, and revisionSalt: a change of these is a new release, which the InferenceCanary
+# rolls out. Earlier Deployments and ConfigMaps stay in the cluster.
+name: sample-model
+
+image:
+  repository: vllm/vllm-openai
+  tag: v0.11.0
+  # sha256:..., set by CI. Pods then run this digest, and tag is only shown.
+  digest: ""
+  pullPolicy: IfNotPresent
+# Shown in status and events of the InferenceCanary. Set by CI with --set-string.
+sourceCommit: ""
+# Any new value rolls out the same content again.
+revisionSalt: ""
+
+args: [--config, /etc/engine/config.yaml]
+env: []
+# Mounted as /etc/engine/config.yaml.
+config:
+  model: Qwen/Qwen3-0.6B
+  port: 8000
+  enable-prefix-caching: true
+
+# Not part of the revision. For a deployed revision, change them with a new revisionSalt.
+resources:
+  limits: {nvidia.com/gpu: 1}
+# Must match scope.labelSelector and roleLabelKey of the screener.
+podLabels:
+  app: sample-model
+  role: worker
+
+# The InferenceCanary.
+epp:
+  configMap: {name: router-epp}
+# Must equal revisionGating.revisionLabelKey of the screener.
+versionLabel: revision
+classLabel: {}
+stableReplicas: 4
+steps:
+  - setWeight: 10
+  - analyze: {check: Health, interval: 30s, count: 3}
+  - waitFor: {timeout: 15m}
+  - analyze: {check: Latency, interval: 30s, count: 5}
+  - setWeight: 50
+  - analyze: {check: Latency, interval: 30s, count: 5}
+progressTimeout: 10m
+metrics: {profile: vllm}
+analysis: {}
+replacement: {}
+stableDisruption: {}
+promotion: {}
+paused: false
+abort: false

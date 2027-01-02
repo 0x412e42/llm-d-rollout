@@ -17,7 +17,7 @@ func (t *tick) promote(ctx context.Context) error {
 	t.state.Canary = nil
 	t.state.setLayout(layout{split: SplitPercent, stable: t.state.CanaryReplicas})
 	t.state.ObservedShare = nil
-	t.decide("TrafficSwitched", fmt.Sprintf("version %s becomes stable", t.state.Stable.Version))
+	t.decide("TrafficSwitched", fmt.Sprintf("%s becomes stable", t.state.Stable))
 	return nil
 }
 
@@ -36,7 +36,7 @@ func (t *tick) switchTraffic(ctx context.Context) error {
 		Stable:  t.state.Stable,
 		History: slices.Insert(t.state.History, 0, previous),
 	}
-	t.decide("Promoted", fmt.Sprintf("version %s replaced %s", t.state.Stable.Version, previous.Version))
+	t.decide("Promoted", fmt.Sprintf("%s replaced %s", t.state.Stable, &previous))
 	return nil
 }
 

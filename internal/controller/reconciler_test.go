@@ -257,7 +257,7 @@ func TestStatusRoundTripKeepsState(t *testing.T) {
 	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	share := 0.125
 	want := rollout.State{
-		Phase: rollout.PhaseProgressing, Stable: &rollout.Revision{Deployment: "a", Version: "1"},
+		Phase: rollout.PhaseProgressing, Stable: &rollout.Revision{Deployment: "a", Version: "1", SourceCommit: "c", ImageTag: "t"},
 		Canary: &rollout.Revision{Deployment: "b", Version: "2"}, Previous: &rollout.Revision{Deployment: "c", Version: "3"},
 		Rejected: &rollout.Revision{Deployment: "d", Version: "4"}, History: []rollout.Revision{{Deployment: "e", Version: "5"}},
 		Step: 1, StepsHash: "h", StepStartedAt: at, AppliedPercent: 10,

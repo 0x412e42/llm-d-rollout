@@ -74,6 +74,19 @@ func TestSnapshotAssignsPodsByVersion(t *testing.T) {
 	}
 }
 
+func TestSnapshotReadsTheSourceOfAVersion(t *testing.T) {
+	d := adapter(deployment("v1", "1", func(d *appsv1.Deployment) {
+		d.Annotations = map[string]string{"rollout.llm-d.ai/source-commit": "abc", "rollout.llm-d.ai/image-tag": "v1.2"}
+	}))
+	snapshot, err := d.Snapshot(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := snapshot.Deployments["v1"]; got.SourceCommit != "abc" || got.ImageTag != "v1.2" {
+		t.Errorf("commit %q and image tag %q, want abc and v1.2", got.SourceCommit, got.ImageTag)
+	}
+}
+
 func TestInstanceCountsRestartsOfTheMainContainer(t *testing.T) {
 	tests := map[string]struct {
 		change func(*corev1.Pod)

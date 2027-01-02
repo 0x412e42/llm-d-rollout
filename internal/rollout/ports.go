@@ -90,11 +90,13 @@ type Snapshot struct {
 }
 
 type Deployment struct {
-	Name     string
-	Version  string
-	Replicas int
-	Pods     []Pod
-	Problem  string
+	Name         string
+	Version      string
+	SourceCommit string
+	ImageTag     string
+	Replicas     int
+	Pods         []Pod
+	Problem      string
 }
 
 type Pod struct {
@@ -130,7 +132,7 @@ func (d Deployment) runs(class Class, count int) bool {
 }
 
 func (d Deployment) revision() Revision {
-	return Revision{Deployment: d.Name, Version: d.Version}
+	return Revision{Deployment: d.Name, Version: d.Version, SourceCommit: d.SourceCommit, ImageTag: d.ImageTag}
 }
 
 func (d Deployment) instances() []Instance {

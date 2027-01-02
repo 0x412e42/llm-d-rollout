@@ -1,0 +1,22 @@
+apiVersion: rollout.llm-d.ai/v1alpha1
+kind: InferenceCanary
+metadata:
+  name: {{ .Values.name }}
+spec:
+  epp:
+    {{- toYaml .Values.epp | nindent 4 }}
+  versionLabel: {{ .Values.versionLabel }}
+  canary:
+    deploymentRef: {name: {{ include "model.deploymentName" . }}}
+  stableReplicas: {{ .Values.stableReplicas }}
+  steps:
+    {{- toYaml .Values.steps | nindent 4 }}
+  {{- range $key := list "classLabel" "metrics" "analysis" "replacement" "stableDisruption" "promotion" }}
+  {{- with get $.Values $key }}
+  {{ $key }}:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- end }}
+  progressTimeout: {{ .Values.progressTimeout }}
+  paused: {{ .Values.paused }}
+  abort: {{ .Values.abort }}

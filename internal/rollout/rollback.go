@@ -18,7 +18,7 @@ func (t *tick) rollBack(cause RollbackCause, message string) {
 	t.state.BelowStableSince = time.Time{}
 	t.state.RollbackCause = cause
 	t.state.Reason = message
-	t.warn(string(cause), fmt.Sprintf("rolling back version %s: %s", t.state.Canary.Version, message))
+	t.warn(string(cause), fmt.Sprintf("rolling back %s: %s", t.state.Canary, message))
 	t.out.RequeueAfter = immediately
 	if cause.Rejects() || t.state.layout().share() == 0 {
 		t.restoreStable()
@@ -164,6 +164,6 @@ func (t *tick) endRollback() {
 	if t.state.RollbackCause.Rejects() {
 		t.state.Rejected = t.state.Canary
 	}
-	t.warn("RolledBack", fmt.Sprintf("version %s is scaled to zero", t.state.Canary.Version))
+	t.warn("RolledBack", fmt.Sprintf("%s is scaled to zero", t.state.Canary))
 	t.out.RequeueAfter = immediately
 }

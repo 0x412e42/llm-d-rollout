@@ -23,6 +23,9 @@ const (
 	protectAnnotation = "rollout.llm-d.ai/protect"
 	protectDeletion   = "deletion"
 	protectTemplate   = "template"
+
+	sourceCommitAnnotation = "rollout.llm-d.ai/source-commit"
+	imageTagAnnotation     = "rollout.llm-d.ai/image-tag"
 )
 
 type Deployments struct {
@@ -65,10 +68,12 @@ func (d Deployments) Snapshot(ctx context.Context) (rollout.Snapshot, error) {
 		}
 		selectors[deployment.Name] = selector
 		snapshot.Deployments[deployment.Name] = rollout.Deployment{
-			Name:     deployment.Name,
-			Version:  deployment.Spec.Template.Labels[d.VersionLabel],
-			Replicas: replicas(deployment),
-			Problem:  d.problem(deployment),
+			Name:         deployment.Name,
+			Version:      deployment.Spec.Template.Labels[d.VersionLabel],
+			SourceCommit: deployment.Annotations[sourceCommitAnnotation],
+			ImageTag:     deployment.Annotations[imageTagAnnotation],
+			Replicas:     replicas(deployment),
+			Problem:      d.problem(deployment),
 		}
 	}
 	for i := range pods {

@@ -289,6 +289,10 @@ type Promotion struct {
 type RevisionStatus struct {
 	Deployment string `json:"deployment"`
 	Version    string `json:"version"`
+	// SourceCommit and ImageTag repeat the annotations rollout.llm-d.ai/source-commit
+	// and rollout.llm-d.ai/image-tag of the Deployment. No decision depends on them.
+	SourceCommit string `json:"sourceCommit,omitempty"`
+	ImageTag     string `json:"imageTag,omitempty"`
 }
 
 // InferenceCanaryStatus is written only by the controller and is sufficient to

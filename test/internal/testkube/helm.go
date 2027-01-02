@@ -2,6 +2,7 @@ package testkube
 
 import (
 	"errors"
+	"fmt"
 	"os/exec"
 	"testing"
 
@@ -11,8 +12,9 @@ import (
 const (
 	helm = "helm.sh/helm/v4/cmd/helm@v4.3.0"
 
-	Release = "inference-canary"
-	Chart   = "../../config/charts/llm-d-rollout"
+	Release     = "inference-canary"
+	Chart       = "../../config/charts/llm-d-rollout"
+	SampleModel = "../../config/charts/sample-model"
 )
 
 // Template renders the chart with its required values set.
@@ -36,12 +38,17 @@ func MetricsProfiles(t *testing.T, arguments ...string) []byte {
 
 func Helm(t *testing.T, arguments ...string) string {
 	t.Helper()
-	output, err := exec.Command("go", append([]string{"run", helm}, arguments...)...).Output()
-	if exit := (*exec.ExitError)(nil); errors.As(err, &exit) {
-		t.Fatalf("helm %s: %v\n%s", arguments[0], err, exit.Stderr)
-	}
+	output, err := TryHelm(arguments...)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return string(output)
+	return output
+}
+
+func TryHelm(arguments ...string) (string, error) {
+	output, err := exec.Command("go", append([]string{"run", helm}, arguments...)...).Output()
+	if exit := (*exec.ExitError)(nil); errors.As(err, &exit) {
+		return "", fmt.Errorf("helm %s: %w\n%s", arguments[0], err, exit.Stderr)
+	}
+	return string(output), err
 }

@@ -1,7 +1,9 @@
 package rollout
 
 import (
+	"fmt"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -67,6 +69,31 @@ func (c RollbackCause) Rejects() bool {
 type Revision struct {
 	Deployment string
 	Version    string
+	// SourceCommit and ImageTag are only shown.
+	SourceCommit string
+	ImageTag     string
+}
+
+func (r *Revision) is(deployment string) bool {
+	return r != nil && r.Deployment == deployment
+}
+
+func (r *Revision) matches(deployment Deployment) bool {
+	return r.is(deployment.Name) && r.Version == deployment.Version
+}
+
+func (r *Revision) String() string {
+	var source []string
+	if r.SourceCommit != "" {
+		source = append(source, "commit "+r.SourceCommit)
+	}
+	if r.ImageTag != "" {
+		source = append(source, "image tag "+r.ImageTag)
+	}
+	if len(source) == 0 {
+		return "version " + r.Version
+	}
+	return fmt.Sprintf("version %s (%s)", r.Version, strings.Join(source, ", "))
 }
 
 // State is everything the rollout remembers between ticks. A decision is only
