@@ -120,6 +120,7 @@ type State struct {
 	AckedAt        time.Time
 	WarmedAt       time.Time
 	PausedAt       time.Time
+	Holds
 
 	LastSampleAt  time.Time
 	Samples       int
@@ -133,21 +134,12 @@ type State struct {
 	// StableSince is when the stable pods last changed, or when a hold for a cold
 	// cache or low traffic last ended. Earlier windows are not compared.
 	StableSince time.Time
-	// DisruptedAt is when the current hold for cold stable pods began. Every
-	// rollout starts with one.
-	DisruptedAt time.Time
 	// StableHitRate is the cache hit rate before DisruptedAt, or nil if there was
 	// too little data to tell.
 	StableHitRate *float64
-	// BelowStableSince is when the current hold for a low canary hit rate began.
-	BelowStableSince time.Time
-
 	// RouterInstances are the router pods that have been Ready. Any other one
 	// starts without an index of the caches.
 	RouterInstances []Instance
-	// RouterRestartedAt is when a router pod last started, until the hit rates
-	// have settled again.
-	RouterRestartedAt time.Time
 
 	// Protected holds the marks last set on each Deployment.
 	Protected map[string]Protection

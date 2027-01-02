@@ -20,7 +20,7 @@ func TestRouterRestartRepeatsTheCheckOnceHitRatesSettle(t *testing.T) {
 	}
 	for name, restart := range tests {
 		t.Run(name, func(t *testing.T) {
-			r := &run{pool: newPool(t), spec: testSpec()}
+			r := newRun(t)
 			r.until(func(s State) bool { return s.Step == 2 && s.Samples == 1 })
 			restartedAt := r.pool.now
 			restart(r.pool)
@@ -52,7 +52,7 @@ func TestRouterRestartRepeatsTheCheckOnceHitRatesSettle(t *testing.T) {
 }
 
 func TestAnotherRouterRestartStartsTheHoldAgain(t *testing.T) {
-	r := &run{pool: newPool(t), spec: testSpec()}
+	r := newRun(t)
 	r.until(sampling(2))
 	r.pool.restartRouter()
 	r.until(func(s State) bool { return !s.RouterRestartedAt.IsZero() })
@@ -73,7 +73,7 @@ func TestAnotherRouterRestartStartsTheHoldAgain(t *testing.T) {
 func TestRouterRestartIsHandledInEveryStep(t *testing.T) {
 	for step := range testSpec().Steps {
 		t.Run(fmt.Sprintf("step_%d", step), func(t *testing.T) {
-			r := &run{pool: newPool(t), spec: testSpec()}
+			r := newRun(t)
 			r.until(func(s State) bool { return s.Phase == PhaseProgressing && s.Step == step })
 			r.pool.restartRouter()
 			r.until(func(s State) bool { return promoted(s) || s.Phase == PhaseRolledBack })
@@ -85,7 +85,7 @@ func TestRouterRestartIsHandledInEveryStep(t *testing.T) {
 }
 
 func TestUnreadyRouterPodsAreNoRestart(t *testing.T) {
-	r := &run{pool: newPool(t), spec: testSpec()}
+	r := newRun(t)
 	r.until(sampling(2))
 	r.pool.router = append(r.pool.router, Pod{Instance: Instance{Name: "standby", UID: "standby"}})
 	r.pool.router[0].Ready = false
@@ -98,7 +98,7 @@ func TestUnreadyRouterPodsAreNoRestart(t *testing.T) {
 }
 
 func TestHitRatesThatNeverSettleAfterARouterRestartRollBack(t *testing.T) {
-	r := &run{pool: newPool(t), spec: testSpec()}
+	r := newRun(t)
 	r.until(sampling(2))
 	r.pool.requests = 1
 	r.pool.restartRouter()
@@ -112,7 +112,7 @@ func TestHitRatesThatNeverSettleAfterARouterRestartRollBack(t *testing.T) {
 }
 
 func TestPauseStopsTheRouterTimeout(t *testing.T) {
-	r := &run{pool: newPool(t), spec: testSpec()}
+	r := newRun(t)
 	r.until(sampling(2))
 	r.pool.restartRouter()
 	r.until(func(s State) bool { return !s.RouterRestartedAt.IsZero() })
@@ -133,7 +133,7 @@ func TestMissingRouterIsReportedOncePerRollout(t *testing.T) {
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			r := &run{pool: newPool(t), spec: testSpec()}
+			r := newRun(t)
 			r.pool.router = test.router
 			r.until(promoted)
 			if n := countOf(r.events, "RouterNotFound"); n != test.want {

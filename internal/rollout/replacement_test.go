@@ -8,7 +8,7 @@ import (
 )
 
 func newReplacementRun(t *testing.T, maxSurge int, weights ...int) *run {
-	r := &run{pool: newPool(t), spec: testSpec()}
+	r := newRun(t)
 	r.pool.deployments["v1"].Replicas = 4
 	r.pool.startDelay, r.pool.stopDelay = time.Minute, 30*time.Second
 	r.pool.capacity = 4 + maxSurge

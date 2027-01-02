@@ -12,15 +12,13 @@ func (t *tick) rollBack(cause RollbackCause, message string) {
 	t.state.Replacement = ReplacementUnchecked
 	t.state.RollbackUnacknowledged = false
 	t.state.PausedAt = time.Time{}
-	t.state.DisruptedAt = time.Time{}
-	t.state.RouterRestartedAt = time.Time{}
+	t.state.Holds = Holds{}
 	t.state.Inconclusive = 0
-	t.state.BelowStableSince = time.Time{}
 	t.state.RollbackCause = cause
 	t.state.Reason = message
 	t.warn(string(cause), fmt.Sprintf("rolling back %s: %s", t.state.Canary, message))
 	t.out.RequeueAfter = immediately
-	if cause.Rejects() || t.state.layout().share() == 0 {
+	if cause.Rejects() || t.state.share() == 0 {
 		t.restoreStable()
 	}
 }
@@ -46,7 +44,7 @@ func (t *tick) makeRoomForStable() {
 // onlyCanaryServes holds the rollback: the router would answer 503 to everything
 // if the canary got nothing and stable had no Ready pod.
 func (t *tick) onlyCanaryServes() bool {
-	return t.state.layout().share() > 0 &&
+	return t.state.share() > 0 &&
 		t.canary.ready(ClassCanary) > 0 &&
 		t.stable.ready(ClassStable) == 0
 }
@@ -66,7 +64,7 @@ func (t *tick) finishRollback(ctx context.Context) error {
 	case t.state.CanaryReplicas == 0:
 		t.endRollback()
 		return nil
-	case t.state.layout().share() == 0:
+	case t.state.share() == 0:
 		return t.removeCanary(ctx)
 	case !t.state.RollbackCause.Rejects():
 		return t.returnPods(ctx)

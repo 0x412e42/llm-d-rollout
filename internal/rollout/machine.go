@@ -138,7 +138,7 @@ func (t *tick) applyShare(ctx context.Context) error {
 		}
 		return nil
 	}
-	share := t.state.layout().share()
+	share := t.state.share()
 	if err := t.Router.SetShare(ctx, share); err != nil {
 		return fmt.Errorf("set canary share to %s: %w", formatShare(share), err)
 	}
@@ -329,7 +329,7 @@ func (t *tick) start(canary Deployment) {
 		StableReplicas: t.stable.Replicas,
 
 		StableInstances: t.stable.instances(),
-		DisruptedAt:     t.now,
+		Holds:           Holds{DisruptedAt: t.now},
 	}
 	t.resolve()
 	if len(t.snapshot.Router) == 0 {
@@ -369,23 +369,22 @@ func (t *tick) interruption() (cause RollbackCause, message string) {
 }
 
 func (t *tick) hold(ctx context.Context) (bool, error) {
-	if t.state.Phase.abortable() {
-		if err := t.detectDisruption(ctx); err != nil {
-			return true, err
-		}
-		t.detectRouterRestart()
+	if !t.state.Phase.abortable() {
+		return false, nil
 	}
-	if t.spec.Paused && t.state.Phase.abortable() {
+	for _, hold := range []Hold{stableDisruption{}, routerRestart{}} {
+		if _, err := hold.detect(ctx, t); err != nil {
+			return false, err
+		}
+	}
+	if t.spec.Paused {
 		t.pause()
 		return true, nil
 	}
 	if !t.state.PausedAt.IsZero() {
 		t.resume()
 	}
-	if t.state.DisruptedAt.IsZero() {
-		return false, nil
-	}
-	return true, t.waitForWarmStable(ctx)
+	return t.waitFor(ctx, stableDisruption{})
 }
 
 func (t *tick) pause() {
@@ -400,22 +399,9 @@ func (t *tick) pause() {
 func (t *tick) resume() {
 	paused := t.now.Sub(t.state.PausedAt)
 	t.state.StepStartedAt = t.state.StepStartedAt.Add(paused)
-	t.state.DisruptedAt = t.withoutPause(t.state.DisruptedAt)
-	t.state.RouterRestartedAt = t.withoutPause(t.state.RouterRestartedAt)
-	t.state.BelowStableSince = t.withoutPause(t.state.BelowStableSince)
+	t.state.Holds = t.state.Holds.withoutPause(t.state.PausedAt, t.now)
 	t.state.PausedAt = time.Time{}
 	t.decide("Resumed", "the rollout continues")
-}
-
-func (t *tick) withoutPause(heldSince time.Time) time.Time {
-	switch {
-	case heldSince.IsZero():
-		return heldSince
-	case heldSince.After(t.state.PausedAt):
-		return t.now
-	default:
-		return heldSince.Add(t.now.Sub(t.state.PausedAt))
-	}
 }
 
 func (t *tick) waitForProgress(cause RollbackCause, target string) {

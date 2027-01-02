@@ -45,7 +45,7 @@ func (t *tick) settled(ctx context.Context) (bool, error) {
 		t.waitForProgress(CauseProgressTimeout, counts)
 		return false, nil
 	}
-	share := t.state.layout().share()
+	share := t.state.share()
 	acked, err := t.Router.VerifyShare(ctx, t.state.Canary.Version, share)
 	if err != nil {
 		return false, fmt.Errorf("verify share: %w", err)
@@ -93,11 +93,8 @@ func (t *tick) enterReplacementStage(stage ReplacementStage) {
 }
 
 func (t *tick) checkReplacement(ctx context.Context) error {
-	if !t.state.RouterRestartedAt.IsZero() {
-		return t.waitForWarmRouter(ctx)
-	}
-	if t.state.Replacement == ReplacementWarmingUp {
-		return t.warmUpReplacement(ctx)
+	if held, err := t.waitFor(ctx, routerRestart{}, replacementWarmUp{}); held || err != nil {
+		return err
 	}
 	passed, err := t.analyze(ctx, t.spec.Replacement.HealthCheck)
 	if passed {
@@ -106,18 +103,26 @@ func (t *tick) checkReplacement(ctx context.Context) error {
 	return err
 }
 
-// warmUpReplacement observes the canary as a whole: the router may send nothing
+// replacementWarmUp observes the canary as a whole: the router may send nothing
 // to a cold pod while the warm ones cope, so one pod might never warm up.
-func (t *tick) warmUpReplacement(ctx context.Context) error {
-	timeout := t.spec.Replacement.WarmUpTimeout
-	deadline := t.state.StepStartedAt.Add(timeout)
-	if !t.now.Before(deadline) {
-		t.enterReplacementStage(ReplacementChecking)
-		t.warn("ReplacementNotWarm", fmt.Sprintf("the canary hit rate did not settle within %s after a replacement; continuing", timeout))
-		t.out.RequeueAfter = immediately
-		return nil
-	}
-	warm, err := t.observe(ctx, t.state.AckedAt, deadline, "the canary cache to warm up after a replacement", t.canarySettled)
+type replacementWarmUp struct{}
+
+func (replacementWarmUp) detect(_ context.Context, t *tick) (bool, error) {
+	return t.state.Replacement == ReplacementWarmingUp, nil
+}
+
+func (replacementWarmUp) deadline(t *tick) time.Time {
+	return t.state.StepStartedAt.Add(t.spec.Replacement.WarmUpTimeout)
+}
+
+func (h replacementWarmUp) settle(ctx context.Context, t *tick) error {
+	warm, err := t.waitForWarmCache(ctx, warmCacheWait{
+		since:    t.state.AckedAt,
+		deadline: h.deadline(t),
+		interval: idleInterval,
+		target:   func() string { return "the canary cache to warm up after a replacement" },
+		warm:     t.canarySettled,
+	})
 	if warm {
 		t.enterReplacementStage(ReplacementChecking)
 		t.decideWarm("ReplacementWarm", "the canary hit rate settled after a replacement")
@@ -125,8 +130,14 @@ func (t *tick) warmUpReplacement(ctx context.Context) error {
 	return err
 }
 
+func (replacementWarmUp) onTimeout(t *tick) {
+	t.enterReplacementStage(ReplacementChecking)
+	t.warn("ReplacementNotWarm", fmt.Sprintf("the canary hit rate did not settle within %s after a replacement; continuing", t.spec.Replacement.WarmUpTimeout))
+	t.out.RequeueAfter = immediately
+}
+
 func (t *tick) canarySettled(ctx context.Context) (bool, error) {
-	_, settled, err := t.settledHitRate(ctx, t.canary.subject())
+	_, settled, err := t.settledHitRate(ctx, t.canary)
 	return settled, err
 }
 
@@ -142,6 +153,10 @@ func (s *State) layout() layout {
 		current.percent = s.AppliedPercent
 	}
 	return current
+}
+
+func (s *State) share() float64 {
+	return s.layout().share()
 }
 
 func (s *State) setLayout(l layout) {

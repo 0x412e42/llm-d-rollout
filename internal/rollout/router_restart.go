@@ -8,9 +8,19 @@ import (
 	"time"
 )
 
-// detectRouterRestart counts a pod once it is Ready, because only then it
-// routes. A standby replica that takes over is as cold as a restarted one.
-func (t *tick) detectRouterRestart() {
+// routerRestart holds the current check: until the router has learned again which
+// pod caches what, requests miss the cache on both versions.
+type routerRestart struct{}
+
+func (routerRestart) detect(_ context.Context, t *tick) (bool, error) {
+	if started := t.startedRouterPods(); len(started) > 0 {
+		t.state.RouterRestartedAt = t.now
+		t.warn("RouterRestarted", "router pods started without an index of the caches: "+strings.Join(started, ", "))
+	}
+	return !t.state.RouterRestartedAt.IsZero(), nil
+}
+
+func (t *tick) startedRouterPods() []string {
 	var serving []Instance
 	var started []string
 	for _, pod := range t.snapshot.Router {
@@ -24,37 +34,46 @@ func (t *tick) detectRouterRestart() {
 		}
 	}
 	if len(started) == 0 {
-		return
+		return nil
 	}
 	firstSeen := len(t.state.RouterInstances) == 0
 	t.state.RouterInstances = serving
 	if firstSeen {
-		return
-	}
-	t.state.RouterRestartedAt = t.now
-	t.warn("RouterRestarted", "router pods started without an index of the caches: "+strings.Join(started, ", "))
-}
-
-// waitForWarmRouter holds the current check: until the router has learned again
-// which pod caches what, requests miss the cache on both versions.
-func (t *tick) waitForWarmRouter(ctx context.Context) error {
-	since := latest(t.state.RouterRestartedAt, t.state.AckedAt, t.state.StableSince)
-	deadline := since.Add(t.spec.DisruptionTimeout)
-	if !t.now.Before(deadline) {
-		t.rollBack(CauseRouterWarmUpFailed, fmt.Sprintf("hit rates did not settle within %s after the router restarted", t.spec.DisruptionTimeout))
 		return nil
 	}
+	return started
+}
+
+func (routerRestart) since(t *tick) time.Time {
+	return latest(t.state.RouterRestartedAt, t.state.AckedAt, t.state.StableSince)
+}
+
+func (h routerRestart) deadline(t *tick) time.Time {
+	return h.since(t).Add(t.spec.DisruptionTimeout)
+}
+
+func (h routerRestart) settle(ctx context.Context, t *tick) error {
 	t.out.RouterCold = true
-	settled, err := t.observe(ctx, since, deadline, "the hit rates to settle after the router restarted", t.hitRatesSettled)
+	settled, err := t.waitForWarmCache(ctx, warmCacheWait{
+		since:    h.since(t),
+		deadline: h.deadline(t),
+		interval: idleInterval,
+		target:   func() string { return "the hit rates to settle after the router restarted" },
+		warm:     t.hitRatesSettled,
+	})
 	if settled {
 		t.endRouterRestart()
 	}
 	return err
 }
 
+func (routerRestart) onTimeout(t *tick) {
+	t.rollBack(CauseRouterWarmUpFailed, fmt.Sprintf("hit rates did not settle within %s after the router restarted", t.spec.DisruptionTimeout))
+}
+
 func (t *tick) hitRatesSettled(ctx context.Context) (bool, error) {
 	for _, deployment := range []Deployment{t.canary, t.stable} {
-		_, settled, err := t.settledHitRate(ctx, deployment.subject())
+		_, settled, err := t.settledHitRate(ctx, deployment)
 		if err != nil || !settled {
 			return false, err
 		}

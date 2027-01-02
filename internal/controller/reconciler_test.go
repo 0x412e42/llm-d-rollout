@@ -170,10 +170,10 @@ func TestPausedReasonExplainsTheHold(t *testing.T) {
 		outcome rollout.Outcome
 		want    string
 	}{
-		"requested":        {rollout.Outcome{State: rollout.State{PausedAt: at, DisruptedAt: at, BelowStableSince: at}}, "Requested"},
-		"stable_disrupted": {rollout.Outcome{State: rollout.State{DisruptedAt: at, BelowStableSince: at}}, "StableDisrupted"},
-		"router_restarted": {rollout.Outcome{State: rollout.State{BelowStableSince: at, Inconclusive: 1}, RouterCold: true}, "RouterRestarted"},
-		"low_hit_rate":     {rollout.Outcome{State: rollout.State{BelowStableSince: at}}, "CanaryBelowStableHitRate"},
+		"requested":        {rollout.Outcome{State: rollout.State{PausedAt: at, Holds: rollout.Holds{DisruptedAt: at, BelowStableSince: at}}}, "Requested"},
+		"stable_disrupted": {rollout.Outcome{State: rollout.State{Holds: rollout.Holds{DisruptedAt: at, BelowStableSince: at}}}, "StableDisrupted"},
+		"router_restarted": {rollout.Outcome{State: rollout.State{Holds: rollout.Holds{BelowStableSince: at}, Inconclusive: 1}, RouterCold: true}, "RouterRestarted"},
+		"low_hit_rate":     {rollout.Outcome{State: rollout.State{Holds: rollout.Holds{BelowStableSince: at}}}, "CanaryBelowStableHitRate"},
 		"little_traffic":   {rollout.Outcome{State: rollout.State{Inconclusive: 1}}, "InsufficientData"},
 	}
 	for name, test := range tests {
@@ -265,14 +265,16 @@ func TestStatusRoundTripKeepsState(t *testing.T) {
 		LastSampleAt: at, Samples: 3, Failures: 2, Inconclusive: 1, ObservedShare: &share,
 		RollbackCause: rollout.CauseAborted, Reason: "r", RollbackUnacknowledged: true,
 		StableInstances: []rollout.Instance{{Name: "p", UID: "u", Restarts: 1}}, StableSince: at,
-		DisruptedAt: at, StableHitRate: new(0.57), BelowStableSince: at,
-		RouterInstances: []rollout.Instance{{Name: "r", UID: "v", Restarts: 2}}, RouterRestartedAt: at,
-		Protected: map[string]rollout.Protection{"a": {Deletion: true, TemplateChange: true}},
+		StableHitRate:   new(0.57),
+		Holds:           rollout.Holds{DisruptedAt: at, BelowStableSince: at, RouterRestartedAt: at},
+		RouterInstances: []rollout.Instance{{Name: "r", UID: "v", Restarts: 2}},
+		Protected:       map[string]rollout.Protection{"a": {Deletion: true, TemplateChange: true}},
 	}
-	value := reflect.ValueOf(want)
-	for i := range value.NumField() {
-		if value.Field(i).IsZero() {
-			t.Fatalf("set %s in this test", value.Type().Field(i).Name)
+	for _, value := range []reflect.Value{reflect.ValueOf(want), reflect.ValueOf(want.Holds)} {
+		for i := range value.NumField() {
+			if value.Field(i).IsZero() {
+				t.Fatalf("set %s in this test", value.Type().Field(i).Name)
+			}
 		}
 	}
 	var status v1alpha1.InferenceCanaryStatus

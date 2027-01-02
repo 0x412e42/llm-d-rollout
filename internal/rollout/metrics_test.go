@@ -8,7 +8,7 @@ import (
 )
 
 func TestRolloutStartsOnlyWithEverySignal(t *testing.T) {
-	r := &run{pool: newPool(t), spec: testSpec()}
+	r := newRun(t)
 	r.pool.checkErr = errors.New("no data for ttft p50")
 	r.until(func(State) bool { return r.last.MetricsCheck != nil })
 	if r.state.Phase != PhaseStable || r.state.Canary != nil || r.last.MetricsCheck.Problem != "no data for ttft p50" {
@@ -22,7 +22,7 @@ func TestRolloutStartsOnlyWithEverySignal(t *testing.T) {
 }
 
 func TestUnknownProfileHoldsTheRolloutButNotItsAbort(t *testing.T) {
-	r := &run{pool: newPool(t), spec: testSpec()}
+	r := newRun(t)
 	r.until(inPhase(PhaseProgressing))
 	r.spec.Profile = MetricsProfile{Name: "typo"}
 	outcome := r.tick()
@@ -34,7 +34,7 @@ func TestUnknownProfileHoldsTheRolloutButNotItsAbort(t *testing.T) {
 }
 
 func TestWithoutHitRateNothingWaitsForAWarmCache(t *testing.T) {
-	r := &run{pool: newPool(t), spec: testSpec()}
+	r := newRun(t)
 	r.spec.Profile.HitRate, r.pool.noHitRate = false, true
 	r.spec.Checks["Latency"] = Check{{Name: "itlP95", Signal: tokenP95, MaxIncreasePercent: new(20), CacheSensitive: true}}
 	r.until(func(s State) bool { return s.Step == 1 })
@@ -51,7 +51,7 @@ func TestWithoutHitRateNothingWaitsForAWarmCache(t *testing.T) {
 }
 
 func TestWindowsWithoutAHitRateAreNotAColdPlateau(t *testing.T) {
-	r := &run{pool: newPool(t), spec: testSpec()}
+	r := newRun(t)
 	r.until(func(s State) bool { return s.Step == 2 })
 	r.pool.noHitRate = true
 	r.until(inPhase(PhaseRolledBack))
@@ -61,7 +61,7 @@ func TestWindowsWithoutAHitRateAreNotAColdPlateau(t *testing.T) {
 }
 
 func TestStableHitRateIsUnknownWithoutData(t *testing.T) {
-	r := &run{pool: newPool(t), spec: testSpec()}
+	r := newRun(t)
 	r.until(func(s State) bool { return s.Step == 1 })
 	r.pool.noHitRate = true
 	r.pool.restart(&r.pool.deployments["v1"].Pods[0])

@@ -36,8 +36,6 @@ type Spec struct {
 type MetricsProfile struct {
 	Name  string
 	Known bool
-	// HitRate reports whether the profile has a hit rate. Without one, nothing
-	// waits for a warm cache or is excused by a cold one.
 	HitRate bool
 	// Signals tells for each signal whether its query needs a quantile.
 	Signals map[string]bool

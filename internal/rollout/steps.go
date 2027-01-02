@@ -81,7 +81,7 @@ func (w SetWeight) run(ctx context.Context, t *tick) error {
 	}
 	t.shareAcknowledged()
 	t.enterStep(t.state.Step + 1)
-	t.decide("WeightAcknowledged", "the router applies a canary share of "+formatShare(t.state.layout().share()))
+	t.decide("WeightAcknowledged", "the router applies a canary share of "+formatShare(t.state.share()))
 	return nil
 }
 
@@ -117,11 +117,8 @@ func (p Pause) hashed() hashedStep {
 }
 
 func (a Analyze) run(ctx context.Context, t *tick) error {
-	if !t.state.RouterRestartedAt.IsZero() {
-		return t.waitForWarmRouter(ctx)
-	}
-	if t.state.WarmedAt.IsZero() && t.spec.Checks[a.Check].cacheSensitive() {
-		return t.warmUp(ctx, a)
+	if held, err := t.waitFor(ctx, routerRestart{}, canaryWarmUp{a}); held || err != nil {
+		return err
 	}
 	passed, err := t.analyze(ctx, a)
 	if passed {
@@ -175,103 +172,9 @@ func lastWeight(steps []Step) SetWeight {
 	return 0
 }
 
-func (t *tick) warmUp(ctx context.Context, step Analyze) error {
-	timeout, minPercent := step.WarmUp.Timeout, *step.WarmUp.MinHitRatePercent
-	if !t.spec.Profile.HitRate {
-		t.finishWarmUp()
-		t.skipWarmCache()
-		return nil
-	}
-	deadline := t.state.StepStartedAt.Add(timeout)
-	if !t.now.Before(deadline) {
-		t.endWarmUpAtTimeout(timeout, t.warmUpTarget(minPercent))
-		return nil
-	}
-	// Earlier windows would include the plateau of the previous share.
-	next := t.nextSample(t.state.AckedAt.Add(t.spec.plateauTime()), step.Interval)
-	if t.now.Before(next) {
-		t.waitUntil(earlier(next, deadline), t.warmUpTarget(minPercent))
-		return nil
-	}
-	hitRate, settled, err := t.settledHitRate(ctx, t.canary.subject())
-	if err != nil {
-		return err
-	}
-	stableHitRate, err := t.averageHitRate(ctx, t.stable.subject())
-	if err != nil {
-		return err
-	}
-	required := requiredHitRate(stableHitRate, minPercent)
-	t.state.LastSampleAt = t.now
-	if settled && hitRate < required {
-		t.holdBelowStable(hitRate, required)
-	}
-	if !settled || hitRate < required {
-		t.waitUntil(earlier(t.now.Add(step.Interval), deadline), t.warmUpTarget(minPercent))
-		return nil
-	}
-	t.finishWarmUp()
-	t.decide("CanaryWarm", fmt.Sprintf("the canary hit rate settled at %.1f%%", 100*hitRate))
-	return nil
-}
-
-func (t *tick) finishWarmUp() {
-	t.state.WarmedAt = t.now
-	t.restartStep()
-}
-
-func (t *tick) decideWarm(reason, message string) {
-	if !t.spec.Profile.HitRate {
-		t.skipWarmCache()
-		return
-	}
-	t.decide(reason, message)
-}
-
-func (t *tick) skipWarmCache() {
-	t.decide("WarmUpSkipped", fmt.Sprintf("continuing without a check for a warm cache: the metrics profile %s has no hit rate", t.spec.Profile.Name))
-}
-
-func (t *tick) holdBelowStable(hitRate, required float64) {
-	if !t.state.BelowStableSince.IsZero() {
-		return
-	}
-	t.state.BelowStableSince = t.now
-	t.warn("CanaryBelowStableHitRate", fmt.Sprintf("the canary hit rate is %.1f%%, at least %.1f%% is required",
-		100*hitRate, 100*required))
-}
-
-func (t *tick) endWarmUpAtTimeout(timeout time.Duration, target string) {
-	t.rollBack(CauseWarmUpTimeout, fmt.Sprintf("waited %s for %s", timeout, target))
-}
-
-func (t *tick) warmUpTarget(minPercent int) string {
-	if t.state.BelowStableSince.IsZero() {
-		return "the canary cache to warm up"
-	}
-	return fmt.Sprintf("the canary hit rate to reach %d%% of stable", minPercent)
-}
-
-func (t *tick) settledHitRate(ctx context.Context, subject Subject) (hitRate float64, settled bool, err error) {
-	samples, err := t.cacheSamples(ctx, subject)
-	if err != nil || !plateaued(samples, t.spec.Limits) {
-		return 0, false, err
-	}
-	return *samples[len(samples)-1].HitRate, true, nil
-}
-
-func (t *tick) cacheSamples(ctx context.Context, subject Subject) ([]CacheSample, error) {
-	samples, err := t.Metrics.Warm(ctx, subject, t.spec.Window, WarmUpWindows)
-	if err != nil {
-		return nil, fmt.Errorf("read hit rate of version %s: %w", subject.Version, err)
-	}
-	return samples, nil
-}
-
 func (t *tick) analyze(ctx context.Context, step Analyze) (passed bool, err error) {
-	deadline := t.state.StepStartedAt.Add(step.Timeout)
-	if !t.now.Before(deadline) {
-		t.rollBack(CauseInsufficientData, fmt.Sprintf("waited %s for %d analysis samples, got %d", step.Timeout, step.Count, t.state.Samples))
+	timeout := lowTraffic{step: step}
+	if t.timedOut(timeout) {
 		return false, nil
 	}
 	comparableSince := latest(t.state.AckedAt, t.state.WarmedAt, t.state.StableSince)
@@ -281,7 +184,7 @@ func (t *tick) analyze(ctx context.Context, step Analyze) (passed bool, err erro
 		if !t.state.BelowStableSince.IsZero() {
 			target = t.hitRateGapTarget()
 		}
-		t.waitUntil(earlier(next, deadline), target)
+		t.waitUntil(earlier(next, timeout.deadline(t)), target)
 		return false, nil
 	}
 	check := t.spec.Checks[step.Check]
@@ -293,20 +196,13 @@ func (t *tick) analyze(ctx context.Context, step Analyze) (passed bool, err erro
 	t.recordShare(comparison)
 	t.waitUntil(t.now.Add(step.Interval), "the next analysis sample")
 
-	result, detail := evaluate(check, t.spec, t.state.layout().share(), comparison)
-	if result == verdictLowHitRate {
-		t.holdLowHitRate(step, comparison)
-		return false, nil
-	}
+	result, detail := evaluate(check, t.spec, t.state.share(), comparison)
 	hadLowTraffic := t.state.Inconclusive > 0 && t.state.BelowStableSince.IsZero()
-	t.state.BelowStableSince = time.Time{}
-	if result == verdictInconclusive {
-		t.recordInconclusive(step, detail)
-		return false, nil
-	}
-	if hadLowTraffic {
-		t.endLowTraffic()
-		return false, nil
+	held, err := t.waitFor(ctx,
+		lowHitRate{step: step, result: result, comparison: comparison},
+		lowTraffic{step: step, result: result, detail: detail, began: hadLowTraffic})
+	if held || err != nil {
+		return false, err
 	}
 	t.state.Inconclusive = 0
 	t.state.Samples++
@@ -324,22 +220,8 @@ func (t *tick) analyze(ctx context.Context, step Analyze) (passed bool, err erro
 	return false, nil
 }
 
-func (t *tick) holdLowHitRate(step Analyze, comparison Comparison) {
-	t.state.Inconclusive++
-	t.holdBelowStable(*comparison.Canary.HitRate, t.spec.Limits.comparableHitRate(*comparison.Stable.HitRate))
-	if timeout := step.WarmUp.Timeout; t.now.Sub(t.state.BelowStableSince) >= timeout {
-		t.endWarmUpAtTimeout(timeout, t.hitRateGapTarget())
-		return
-	}
-	t.waitUntil(t.now.Add(step.Interval), t.hitRateGapTarget())
-}
-
-func (t *tick) hitRateGapTarget() string {
-	return fmt.Sprintf("the canary hit rate to come within %d points of stable", t.spec.Limits.HitRateGapPoints)
-}
-
 func (t *tick) recordShare(comparison Comparison) {
-	share, last := t.state.layout().share(), t.state.ObservedShare
+	share, last := t.state.share(), t.state.ObservedShare
 	if !canJudgeShare(t.spec.Limits, share, comparison) {
 		return
 	}
@@ -347,22 +229,6 @@ func (t *tick) recordShare(comparison Comparison) {
 	reported := last != nil && shareDeviates(share, *last)
 	if !reported && shareDeviates(share, comparison.ObservedShare) {
 		t.warn("ShareDeviates", fmt.Sprintf("the canary got %s of the requests at a share of %s", formatShare(comparison.ObservedShare), formatShare(share)))
-	}
-}
-
-// endLowTraffic discards the sample: right after traffic returns, requests that
-// are still running make up enough of the window to look like errors.
-func (t *tick) endLowTraffic() {
-	t.state.Inconclusive = 0
-	t.state.StableSince = t.now
-	t.waitUntil(t.now.Add(t.spec.Window), "a full window of traffic")
-}
-
-func (t *tick) recordInconclusive(step Analyze, detail string) {
-	t.state.Inconclusive++
-	t.out.Message = "analysis has too little data: " + detail
-	if t.state.Inconclusive == step.Count {
-		t.warn("AnalysisInconclusive", "holding the current share: "+detail)
 	}
 }
 

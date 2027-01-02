@@ -405,6 +405,10 @@ type run struct {
 	messages map[string]string
 }
 
+func newRun(t *testing.T) *run {
+	return &run{pool: newPool(t), spec: testSpec()}
+}
+
 func (r *run) tick() Outcome {
 	r.pool.t.Helper()
 	r.pool.settle()
@@ -451,7 +455,7 @@ func promoted(s State) bool {
 }
 
 func TestHealthyColdCanaryIsPromoted(t *testing.T) {
-	r := &run{pool: newPool(t), spec: testSpec()}
+	r := newRun(t)
 	r.until(promoted)
 	if slices.Contains(r.events, "AnalysisSampleFailed") {
 		t.Errorf("a cold cache failed analysis: %v", r.events)
@@ -476,7 +480,7 @@ func TestDegradedCanaryIsRolledBack(t *testing.T) {
 	}
 	for name, degrade := range tests {
 		t.Run(name, func(t *testing.T) {
-			r := &run{pool: newPool(t), spec: testSpec()}
+			r := newRun(t)
 			r.until(func(s State) bool { return s.Step == 4 })
 			degrade(r.pool)
 			r.until(inPhase(PhaseRolledBack))
@@ -497,7 +501,7 @@ func TestDegradedCanaryIsRolledBack(t *testing.T) {
 // Each decision is made twice from the same state, as after a crash between
 // the effects of a tick and its status update.
 func TestRepeatedTicksReachTheSameResult(t *testing.T) {
-	r := &run{pool: newPool(t), spec: testSpec()}
+	r := newRun(t)
 	r.until(func(s State) bool {
 		again := r.tick()
 		return promoted(again.State)
@@ -505,7 +509,7 @@ func TestRepeatedTicksReachTheSameResult(t *testing.T) {
 }
 
 func TestFailedEffectKeepsState(t *testing.T) {
-	r := &run{pool: newPool(t), spec: testSpec()}
+	r := newRun(t)
 	r.until(inPhase(PhaseSwitching))
 	r.pool.effectErr = errors.New("api server is down")
 	machine := Machine{Router: r.pool, Metrics: r.pool, Workload: r.pool, Now: func() time.Time { return r.pool.now }}
@@ -518,7 +522,7 @@ func TestFailedEffectKeepsState(t *testing.T) {
 }
 
 func TestCanaryIsFullSizeBeforeTheSwitch(t *testing.T) {
-	r := &run{pool: newPool(t), spec: testSpec()}
+	r := newRun(t)
 	r.until(inPhase(PhaseSwitching))
 	if got := r.pool.deployments["v2"].ready(ClassCanary); got != r.spec.StableReplicas {
 		t.Errorf("ready canary pods at the switch = %d, want %d", got, r.spec.StableReplicas)
@@ -526,7 +530,7 @@ func TestCanaryIsFullSizeBeforeTheSwitch(t *testing.T) {
 }
 
 func TestPendingPodsGetNoTraffic(t *testing.T) {
-	r := &run{pool: newPool(t), spec: testSpec()}
+	r := newRun(t)
 	r.pool.deployments["v2"].Replicas = 1
 	r.until(inPhase(PhasePreparing))
 	outcome := r.tick()
@@ -555,7 +559,7 @@ func TestRollbackTriggers(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			r := &run{pool: newPool(t), spec: testSpec()}
+			r := newRun(t)
 			r.until(inPhase(test.phase))
 			test.change(r)
 			r.until(inPhase(PhaseRolledBack))
@@ -567,14 +571,14 @@ func TestRollbackTriggers(t *testing.T) {
 }
 
 func TestAbortAfterTheSwitchDoesNotUndoIt(t *testing.T) {
-	r := &run{pool: newPool(t), spec: testSpec()}
+	r := newRun(t)
 	r.until(inPhase(PhaseSwitching))
 	r.spec.Abort = true
 	r.until(promoted)
 }
 
 func TestRollbackWaitsForTheRouterOnlyUntilTheTimeout(t *testing.T) {
-	r := &run{pool: newPool(t), spec: testSpec()}
+	r := newRun(t)
 	r.until(func(s State) bool { return s.Step == 1 })
 	r.pool.routerUp = false
 	r.spec.Abort = true
@@ -599,7 +603,7 @@ func TestRollbackWaitsForTheRouterOnlyUntilTheTimeout(t *testing.T) {
 }
 
 func TestRollbackFinishesWhileTheRouterCannotBeReached(t *testing.T) {
-	r := &run{pool: newPool(t), spec: testSpec()}
+	r := newRun(t)
 	r.until(func(s State) bool { return s.Step == 1 })
 	r.spec.Abort = true
 	r.until(inPhase(PhaseRollingBack))
@@ -616,7 +620,7 @@ func TestRollbackFinishesWhileTheRouterCannotBeReached(t *testing.T) {
 }
 
 func TestUnacknowledgedShareRollsBack(t *testing.T) {
-	r := &run{pool: newPool(t), spec: testSpec()}
+	r := newRun(t)
 	r.until(func(s State) bool { return s.AppliedPercent == 10 })
 	r.pool.routerUp = false
 	r.until(inPhase(PhaseRollingBack))
@@ -629,7 +633,7 @@ func TestUnacknowledgedShareRollsBack(t *testing.T) {
 }
 
 func TestSlowPodsDoNotShortenTheAckTimeout(t *testing.T) {
-	r := &run{pool: newPool(t), spec: testSpec()}
+	r := newRun(t)
 	canary := r.pool.deployments["v2"]
 	r.until(func(State) bool { return canary.Replicas == 1 })
 	r.pool.settle()
@@ -647,7 +651,7 @@ func TestSlowPodsDoNotShortenTheAckTimeout(t *testing.T) {
 }
 
 func TestInsufficientTrafficHoldsTheShare(t *testing.T) {
-	r := &run{pool: newPool(t), spec: testSpec()}
+	r := newRun(t)
 	r.until(func(s State) bool { return s.Step == 1 })
 	r.pool.requests = 1
 	r.until(func(s State) bool { return s.Inconclusive == 10 })
@@ -659,7 +663,7 @@ func TestInsufficientTrafficHoldsTheShare(t *testing.T) {
 }
 
 func TestInsufficientTrafficRollsBackAfterTheTimeout(t *testing.T) {
-	r := &run{pool: newPool(t), spec: testSpec()}
+	r := newRun(t)
 	r.until(func(s State) bool { return s.Step == 1 })
 	startedAt := r.state.StepStartedAt
 	r.pool.requests = 1
@@ -689,7 +693,7 @@ func TestHoldsThatRestartTheStepRestartItsTimeout(t *testing.T) {
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			r := &run{pool: newPool(t), spec: testSpec()}
+			r := newRun(t)
 			r.until(sampling(2))
 			ended := countOf(r.events, test.ended)
 			test.disrupt(r.pool)
@@ -702,7 +706,7 @@ func TestHoldsThatRestartTheStepRestartItsTimeout(t *testing.T) {
 }
 
 func TestFirstSampleAfterLowTrafficDoesNotCount(t *testing.T) {
-	r := &run{pool: newPool(t), spec: testSpec()}
+	r := newRun(t)
 	r.until(sampling(2))
 	r.pool.requests = 0
 	r.until(func(s State) bool { return s.Inconclusive == 3 })
@@ -718,7 +722,7 @@ func TestFirstSampleAfterLowTrafficDoesNotCount(t *testing.T) {
 }
 
 func TestErrorsAfterLowTrafficStillFail(t *testing.T) {
-	r := &run{pool: newPool(t), spec: testSpec()}
+	r := newRun(t)
 	r.until(sampling(2))
 	r.pool.requests = 0
 	r.until(func(s State) bool { return s.Inconclusive == 3 })
@@ -730,7 +734,7 @@ func TestErrorsAfterLowTrafficStillFail(t *testing.T) {
 }
 
 func TestRollbackEndsTheHoldForInsufficientTraffic(t *testing.T) {
-	r := &run{pool: newPool(t), spec: testSpec()}
+	r := newRun(t)
 	r.until(func(s State) bool { return s.Step == 1 })
 	r.pool.requests = 1
 	r.until(func(s State) bool { return s.Inconclusive > 0 })
@@ -742,7 +746,7 @@ func TestRollbackEndsTheHoldForInsufficientTraffic(t *testing.T) {
 }
 
 func TestPauseHoldsTheStepAndItsTimeout(t *testing.T) {
-	r := &run{pool: newPool(t), spec: testSpec()}
+	r := newRun(t)
 	r.until(func(s State) bool { return s.Step == 2 })
 	r.spec.Paused = true
 	resumeAt := r.pool.now.Add(2 * time.Hour)
@@ -765,7 +769,7 @@ func TestColdStablePodsHoldTheRolloutUntilWarm(t *testing.T) {
 	}
 	for name, disrupt := range tests {
 		t.Run(name, func(t *testing.T) {
-			r := &run{pool: newPool(t), spec: testSpec()}
+			r := newRun(t)
 			r.until(func(s State) bool { return s.Step == 2 && s.Samples == 1 })
 			disruptedAt := r.pool.now
 			disrupt(r.pool)
@@ -791,7 +795,7 @@ func TestColdStablePodsHoldTheRolloutUntilWarm(t *testing.T) {
 }
 
 func TestSlowStartOfAStablePodExtendsTheHold(t *testing.T) {
-	r := &run{pool: newPool(t), spec: testSpec()}
+	r := newRun(t)
 	r.until(sampling(2))
 	replacement := &r.pool.deployments["v1"].Pods[0]
 	r.pool.restart(replacement)
@@ -811,7 +815,7 @@ func TestSlowStartOfAStablePodExtendsTheHold(t *testing.T) {
 }
 
 func TestAnotherRestartExtendsTheHold(t *testing.T) {
-	r := &run{pool: newPool(t), spec: testSpec()}
+	r := newRun(t)
 	r.until(sampling(2))
 	r.pool.restart(&r.pool.deployments["v1"].Pods[0])
 	r.until(func(s State) bool { return !s.DisruptedAt.IsZero() })
@@ -830,7 +834,7 @@ func TestAnotherRestartExtendsTheHold(t *testing.T) {
 }
 
 func TestColdStablePodsRollBackAfterTheTimeout(t *testing.T) {
-	r := &run{pool: newPool(t), spec: testSpec()}
+	r := newRun(t)
 	r.until(sampling(2))
 	r.pool.requests = 1
 	r.pool.restart(&r.pool.deployments["v1"].Pods[0])
@@ -845,7 +849,7 @@ func TestColdStablePodsRollBackAfterTheTimeout(t *testing.T) {
 }
 
 func TestVersionIsRetriedByHandAfterStableStayedCold(t *testing.T) {
-	r := &run{pool: newPool(t), spec: testSpec()}
+	r := newRun(t)
 	r.until(sampling(2))
 	r.pool.requests = 1
 	r.pool.restart(&r.pool.deployments["v1"].Pods[0])
@@ -855,7 +859,7 @@ func TestVersionIsRetriedByHandAfterStableStayedCold(t *testing.T) {
 }
 
 func TestVersionIsRetriedByHandAfterWarmUpTimeout(t *testing.T) {
-	r := &run{pool: newPool(t), spec: testSpec()}
+	r := newRun(t)
 	r.until(func(s State) bool { return s.Step == 2 })
 	r.pool.neverWarm = true
 	r.until(inPhase(PhaseRolledBack))
@@ -864,7 +868,7 @@ func TestVersionIsRetriedByHandAfterWarmUpTimeout(t *testing.T) {
 }
 
 func TestCanaryBelowTheHitRateOfStableIsHeldThenRolledBack(t *testing.T) {
-	r := &run{pool: newPool(t), spec: testSpec()}
+	r := newRun(t)
 	r.pool.canaryHitRate = warmHitRate / 2
 	r.until(func(s State) bool { return !s.BelowStableSince.IsZero() })
 	if r.state.Step != 2 || r.state.AppliedPercent != 10 {
@@ -886,7 +890,7 @@ func TestCanaryBelowTheHitRateOfStableIsHeldThenRolledBack(t *testing.T) {
 }
 
 func TestHeldCanaryContinuesOnceItReachesTheHitRateOfStable(t *testing.T) {
-	r := &run{pool: newPool(t), spec: testSpec()}
+	r := newRun(t)
 	r.pool.canaryHitRate = warmHitRate / 2
 	r.until(func(s State) bool { return !s.BelowStableSince.IsZero() })
 	r.pool.canaryHitRate = warmHitRate
@@ -898,7 +902,7 @@ func TestHeldCanaryContinuesOnceItReachesTheHitRateOfStable(t *testing.T) {
 }
 
 func TestLowCanaryHitRateIsAccepted(t *testing.T) {
-	r := &run{pool: newPool(t), spec: testSpec()}
+	r := newRun(t)
 	r.spec.Steps = r.spec.Steps[:3]
 	latency := r.spec.Steps[2].(Analyze)
 	latency.WarmUp.MinHitRatePercent = new(30)
@@ -911,7 +915,7 @@ func TestLowCanaryHitRateIsAccepted(t *testing.T) {
 }
 
 func TestCacheIsWarmedUpOncePerWeight(t *testing.T) {
-	r := &run{pool: newPool(t), spec: testSpec()}
+	r := newRun(t)
 	r.spec.Steps = slices.Insert(r.spec.Steps, 3, r.spec.Steps[2])
 	r.until(promoted)
 	if n := countOf(r.events, "CanaryWarm"); n != 2 {
@@ -920,7 +924,7 @@ func TestCacheIsWarmedUpOncePerWeight(t *testing.T) {
 }
 
 func TestWarmUpDoesNotShortenTheAnalysisTimeout(t *testing.T) {
-	r := &run{pool: newPool(t), spec: testSpec()}
+	r := newRun(t)
 	r.until(sampling(2))
 	if !r.state.StepStartedAt.Equal(r.state.WarmedAt) {
 		t.Errorf("the timeout runs from %v, want the end of the warm-up %v", r.state.StepStartedAt, r.state.WarmedAt)
@@ -928,7 +932,7 @@ func TestWarmUpDoesNotShortenTheAnalysisTimeout(t *testing.T) {
 }
 
 func TestPauseStepWaits(t *testing.T) {
-	r := &run{pool: newPool(t), spec: testSpec()}
+	r := newRun(t)
 	const pause = 25 * time.Minute
 	r.spec.Steps = slices.Insert(r.spec.Steps, 1, Step(Pause(pause)))
 	r.until(func(s State) bool { return s.Step == 1 })
@@ -980,7 +984,7 @@ func TestRollbackCauseRejects(t *testing.T) {
 }
 
 func TestFailedAnalysisIsNotRetriedByHand(t *testing.T) {
-	r := &run{pool: newPool(t), spec: testSpec()}
+	r := newRun(t)
 	r.pool.canaryITL = 0.05
 	r.until(inPhase(PhaseRolledBack))
 	r.spec.CanaryDeployment = "v1"
@@ -1005,7 +1009,7 @@ func TestStableMustReturnToItsHitRateBeforeTheDisruption(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			r := &run{pool: newPool(t), spec: testSpec()}
+			r := newRun(t)
 			r.spec.Limits.MinHitRatePercent = test.minPercent
 			r.until(sampling(2))
 			r.pool.restartedHitRate = warmHitRate / 2
@@ -1021,7 +1025,7 @@ func TestStableMustReturnToItsHitRateBeforeTheDisruption(t *testing.T) {
 }
 
 func TestPauseStopsTheDisruptionTimeout(t *testing.T) {
-	r := &run{pool: newPool(t), spec: testSpec()}
+	r := newRun(t)
 	r.until(sampling(2))
 	r.pool.restart(&r.pool.deployments["v1"].Pods[0])
 	r.until(func(s State) bool { return !s.DisruptedAt.IsZero() })
@@ -1033,7 +1037,7 @@ func TestPauseStopsTheDisruptionTimeout(t *testing.T) {
 }
 
 func TestRestartWhilePausedHoldsAfterResuming(t *testing.T) {
-	r := &run{pool: newPool(t), spec: testSpec()}
+	r := newRun(t)
 	r.until(func(s State) bool { return s.Step == 2 })
 	r.spec.Paused = true
 	r.until(func(s State) bool { return !s.PausedAt.IsZero() })
@@ -1059,7 +1063,7 @@ func TestCanaryGetsNoTrafficUntilStableIsWarm(t *testing.T) {
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			r := &run{pool: newPool(t), spec: testSpec()}
+			r := newRun(t)
 			test.prepare(r.pool)
 			r.until(func(s State) bool { return s.DisruptedAt.IsZero() && s.Phase == PhasePreparing })
 			held := r.pool.now.Sub(start)
@@ -1075,7 +1079,7 @@ func TestCanaryGetsNoTrafficUntilStableIsWarm(t *testing.T) {
 }
 
 func TestRolloutWithoutStableTrafficDoesNotStart(t *testing.T) {
-	r := &run{pool: newPool(t), spec: testSpec()}
+	r := newRun(t)
 	r.pool.requests = 1
 	r.until(inPhase(PhaseRolledBack))
 	if slices.Contains(r.events, "WeightSet") {
@@ -1086,7 +1090,7 @@ func TestRolloutWithoutStableTrafficDoesNotStart(t *testing.T) {
 }
 
 func TestHoldForALowHitRateEndsOnceTheCanaryCatchesUp(t *testing.T) {
-	r := &run{pool: newPool(t), spec: testSpec()}
+	r := newRun(t)
 	r.until(sampling(2))
 	r.pool.canaryHitRate, r.pool.canaryTTFT = warmHitRate/2, 0.5
 	r.until(func(s State) bool { return s.Inconclusive == 3 })
@@ -1105,7 +1109,7 @@ func TestHoldForALowHitRateEndsOnceTheCanaryCatchesUp(t *testing.T) {
 }
 
 func TestSlowFirstTokenAtALowHitRateRejectsNothing(t *testing.T) {
-	r := &run{pool: newPool(t), spec: testSpec()}
+	r := newRun(t)
 	r.until(sampling(2))
 	r.pool.canaryHitRate, r.pool.canaryTTFT = warmHitRate/2, 0.5
 	r.until(func(s State) bool { return !s.BelowStableSince.IsZero() })
@@ -1122,7 +1126,7 @@ func TestSlowFirstTokenAtALowHitRateRejectsNothing(t *testing.T) {
 }
 
 func TestPauseStopsTheTimeoutOfALowHitRate(t *testing.T) {
-	r := &run{pool: newPool(t), spec: testSpec()}
+	r := newRun(t)
 	r.until(sampling(2))
 	r.pool.canaryHitRate, r.pool.canaryTTFT = warmHitRate/2, 0.5
 	r.until(func(s State) bool { return !s.BelowStableSince.IsZero() })
@@ -1139,7 +1143,7 @@ func TestPauseStopsTheTimeoutOfALowHitRate(t *testing.T) {
 }
 
 func TestProtectionFollowsTheRollout(t *testing.T) {
-	r := &run{pool: newPool(t), spec: testSpec()}
+	r := newRun(t)
 	assert := func(v1, v2 Protection) {
 		t.Helper()
 		r.tick()
@@ -1159,7 +1163,7 @@ func TestProtectionFollowsTheRollout(t *testing.T) {
 }
 
 func TestRemovedProtectionReturnsWithTheNextRollout(t *testing.T) {
-	r := &run{pool: newPool(t), spec: testSpec()}
+	r := newRun(t)
 	r.spec.CanaryDeployment = "v1"
 	r.until(func(s State) bool { return len(s.Protected) > 0 })
 	delete(r.pool.protected, "v1")
@@ -1194,7 +1198,7 @@ func TestStepsHashSurvivesAnUpgrade(t *testing.T) {
 }
 
 func TestChangedStepsRestart(t *testing.T) {
-	r := &run{pool: newPool(t), spec: testSpec()}
+	r := newRun(t)
 	r.until(func(s State) bool { return s.Step == 3 })
 	r.spec.Steps[0] = SetWeight(5)
 	r.until(func(s State) bool { return s.AppliedPercent == 5 })
@@ -1204,7 +1208,7 @@ func TestChangedStepsRestart(t *testing.T) {
 func TestHistoryIsPrunedOnlyWhenConfigured(t *testing.T) {
 	for _, keep := range []int{-1, 0} {
 		t.Run(fmt.Sprintf("keep_%d", keep), func(t *testing.T) {
-			r := &run{pool: newPool(t), spec: testSpec()}
+			r := newRun(t)
 			if keep >= 0 {
 				r.spec.KeepHistory = &keep
 			}
@@ -1218,7 +1222,7 @@ func TestHistoryIsPrunedOnlyWhenConfigured(t *testing.T) {
 }
 
 func TestReturnToARetiredVersion(t *testing.T) {
-	r := &run{pool: newPool(t), spec: testSpec()}
+	r := newRun(t)
 	r.until(promoted)
 	r.spec.CanaryDeployment = "v1"
 	r.until(func(s State) bool { return s.Phase == PhaseStable && s.Stable.Version == "1" })
@@ -1228,7 +1232,7 @@ func TestReturnToARetiredVersion(t *testing.T) {
 }
 
 func TestSourceOfAVersionIsShown(t *testing.T) {
-	r := &run{pool: newPool(t), spec: testSpec()}
+	r := newRun(t)
 	stable, canary := r.pool.deployments["v1"], r.pool.deployments["v2"]
 	stable.SourceCommit, canary.SourceCommit, canary.ImageTag = "aaa", "bbb", "v2.0"
 	r.until(promoted)
@@ -1255,7 +1259,7 @@ func TestSourceOfAVersionDecidesNothing(t *testing.T) {
 		r.pool.deployments["v2"].SourceCommit, r.pool.deployments["v2"].ImageTag = "new", "new"
 	}
 	t.Run("during_a_rollout", func(t *testing.T) {
-		r := &run{pool: newPool(t), spec: testSpec()}
+		r := newRun(t)
 		r.until(inPhase(PhaseProgressing))
 		changeSource(r)
 		r.until(promoted)
@@ -1266,7 +1270,7 @@ func TestSourceOfAVersionDecidesNothing(t *testing.T) {
 	}
 	for cause, degrade := range degradations {
 		t.Run("after_"+string(cause), func(t *testing.T) {
-			r := &run{pool: newPool(t), spec: testSpec()}
+			r := newRun(t)
 			degrade(r.pool)
 			r.until(inPhase(PhaseRolledBack))
 			changeSource(r)
@@ -1278,7 +1282,7 @@ func TestSourceOfAVersionDecidesNothing(t *testing.T) {
 }
 
 func TestVersionEqualToStableStartsNoRollout(t *testing.T) {
-	r := &run{pool: newPool(t), spec: testSpec()}
+	r := newRun(t)
 	r.pool.deployments["v2"].Version = "1"
 	r.until(inPhase(PhaseStable))
 	outcome := r.tick()
@@ -1288,7 +1292,7 @@ func TestVersionEqualToStableStartsNoRollout(t *testing.T) {
 }
 
 func TestAmbiguousStableIsNotAdopted(t *testing.T) {
-	r := &run{pool: newPool(t), spec: testSpec()}
+	r := newRun(t)
 	r.pool.deployments["other"] = &Deployment{Name: "other", Version: "0", Replicas: 1}
 	if outcome := r.tick(); !outcome.Blocked || outcome.State.Stable != nil {
 		t.Fatalf("adopted %v with two candidates", outcome.State.Stable)
@@ -1357,7 +1361,7 @@ func TestReplacementValidation(t *testing.T) {
 }
 
 func TestShareDeviationIsReportedOncePerShare(t *testing.T) {
-	r := &run{pool: newPool(t), spec: testSpec()}
+	r := newRun(t)
 	r.pool.observedShare = 0.9
 	r.until(promoted)
 	if n := countOf(r.events, "ShareDeviates"); n != 3 {
@@ -1369,7 +1373,7 @@ func TestShareDeviationIsReportedOncePerShare(t *testing.T) {
 }
 
 func TestShareIsNotRecordedWithoutEnoughTraffic(t *testing.T) {
-	r := &run{pool: newPool(t), spec: testSpec()}
+	r := newRun(t)
 	r.until(func(s State) bool { return s.Step == 1 })
 	r.pool.requests, r.pool.observedShare = 1, 0.9
 	r.until(func(s State) bool { return s.Inconclusive == 3 })

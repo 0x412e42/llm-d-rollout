@@ -51,7 +51,6 @@ func toMetricsProfile(name string, profiles prom.Profiles) rollout.MetricsProfil
 	return rollout.MetricsProfile{Name: name, Known: known, HitRate: profile.Defines(prom.HitRate), Signals: profile.Signals()}
 }
 
-// toStep returns nil for a step without an action.
 func toStep(in v1alpha1.Step, presets Presets) rollout.Step {
 	switch {
 	case in.SetWeight != nil:
