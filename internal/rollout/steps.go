@@ -7,13 +7,14 @@ import (
 	"slices"
 	"time"
 
+	"llm-d-rollout/internal/rollout/field"
 	"llm-d-rollout/internal/rollout/judge"
 	"llm-d-rollout/internal/rollout/layout"
 )
 
 type Step interface {
 	run(ctx context.Context, t *tick) error
-	validate(spec Spec, earlier []Step) error
+	validate(checks Checks, window time.Duration, earlier []Step) error
 	hashed() hashedStep
 }
 
@@ -88,7 +89,7 @@ func (w SetWeight) run(ctx context.Context, t *tick) error {
 	return nil
 }
 
-func (w SetWeight) validate(Spec, []Step) error {
+func (w SetWeight) validate(Checks, time.Duration, []Step) error {
 	return nil
 }
 
@@ -108,10 +109,7 @@ func (p Pause) run(_ context.Context, t *tick) error {
 	return nil
 }
 
-func (p Pause) validate(Spec, []Step) error {
-	if p <= 0 {
-		return errors.New("pause must be positive")
-	}
+func (p Pause) validate(Checks, time.Duration, []Step) error {
 	return nil
 }
 
@@ -131,32 +129,31 @@ func (a Analyze) run(ctx context.Context, t *tick) error {
 	return err
 }
 
-func (a Analyze) validate(spec Spec, earlier []Step) error {
+func (a Analyze) validate(checks Checks, window time.Duration, earlier []Step) error {
+	var problems []error
 	switch lastWeight(earlier) {
 	case 0:
-		return errors.New("analyze needs an earlier setWeight above 0")
+		problems = append(problems, errors.New("analyze needs an earlier setWeight above 0"))
 	case 100:
-		return errors.New("analyze at weight 100 has no stable traffic to compare with")
+		problems = append(problems, errors.New("analyze at weight 100 has no stable traffic to compare with"))
 	}
-	if spec.Checks[a.Check].CacheSensitive() {
-		if a.WarmUp.Timeout <= spec.plateauTime() {
-			return fmt.Errorf("analyze.warmUp.timeout must exceed %s, the time needed to observe a plateau", spec.plateauTime())
-		}
-		if a.WarmUp.MinHitRatePercent == nil {
-			return fmt.Errorf("analyze.warmUp.minHitRatePercent is required, because check %s has no preset with a default", a.Check)
-		}
+	if checks[a.Check].CacheSensitive() {
+		problems = append(problems, field.Prefix("analyze.warmUp.", a.WarmUp.validate(a.Check, window)))
 	}
-	if err := a.validateSampling(spec); err != nil {
-		return fmt.Errorf("analyze.%w", err)
-	}
-	return nil
+	problems = append(problems, field.Prefix("analyze.", a.validateTimeout(window)))
+	return errors.Join(problems...)
 }
 
-func (a Analyze) validateSampling(spec Spec) error {
-	if a.FailureLimit >= a.Count {
-		return errors.New("failureLimit must be below count")
+func (w WarmUp) validate(check string, window time.Duration) error {
+	var missing error
+	if w.MinHitRatePercent == nil {
+		missing = fmt.Errorf("minHitRatePercent is required, because check %s has no preset with a default", check)
 	}
-	if sampling := spec.Window + time.Duration(a.Count-1)*a.Interval; a.Timeout <= sampling {
+	return errors.Join(exceedsPlateau("timeout", w.Timeout, window), missing)
+}
+
+func (a Analyze) validateTimeout(window time.Duration) error {
+	if sampling := window + time.Duration(a.Count-1)*a.Interval; a.Timeout <= sampling {
 		return fmt.Errorf("timeout must exceed %s, the time its samples take", sampling)
 	}
 	return nil

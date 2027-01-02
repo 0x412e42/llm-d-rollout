@@ -12,6 +12,7 @@ import (
 
 	"llm-d-rollout/api/v1alpha1"
 	"llm-d-rollout/internal/adapter/prom"
+	"llm-d-rollout/internal/rollout/field"
 )
 
 // healthCheck names the preset that replacement.healthCheck uses.
@@ -45,7 +46,7 @@ func ParsePresets(content []byte, profiles prom.Profiles) (Presets, error) {
 	var problems []error
 	for _, name := range slices.Sorted(maps.Keys(presets)) {
 		if err := presets.validate(name, profiles); err != nil {
-			problems = append(problems, fmt.Errorf("analysis preset %s: %w", name, err))
+			problems = append(problems, field.Prefix("analysis preset "+name+": ", err))
 		}
 	}
 	return presets, errors.Join(problems...)
@@ -63,6 +64,9 @@ func (p Presets) validate(name string, profiles prom.Profiles) error {
 		return fmt.Errorf("includes itself through %s", last.Include)
 	}
 	check := toCheck(p.resolve(name, nil).Criteria)
+	if len(check) == 0 {
+		return errors.New("has no criteria")
+	}
 	var misfits []error
 	for _, profile := range slices.Sorted(maps.Keys(profiles)) {
 		err := check.Validate(profile, profiles[profile].Signals())

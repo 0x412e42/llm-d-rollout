@@ -28,6 +28,7 @@ type InferenceCanaryList struct {
 	Items           []InferenceCanary `json:"items"`
 }
 
+// +kubebuilder:validation:XValidation:rule="self.replacement.maxSurge > 0 || self.stableReplicas > 1",message="maxSurge 0 needs stableReplicas of at least 2, or no pod is left to serve",fieldPath=".replacement.maxSurge"
 type InferenceCanarySpec struct {
 	EPP EPPReference `json:"epp"`
 
@@ -64,6 +65,7 @@ type InferenceCanarySpec struct {
 	// ProgressTimeout bounds waiting for canary pods and for the router to
 	// apply a share. Exceeding it rolls back.
 	// +kubebuilder:default="30m"
+	// +kubebuilder:validation:XValidation:rule="duration(self) > duration('0s')",message="must be positive"
 	// +optional
 	ProgressTimeout metav1.Duration `json:"progressTimeout,omitzero"`
 
@@ -85,6 +87,7 @@ type StableDisruption struct {
 	// Timeout rolls back when the cache has not warmed up. It also bounds the
 	// wait for the hit rates to settle after a router restart.
 	// +kubebuilder:default="1h"
+	// +kubebuilder:validation:XValidation:rule="duration(self) > duration('0s')",message="must be positive"
 	// +optional
 	Timeout metav1.Duration `json:"timeout,omitzero"`
 	// MinHitRatePercent is the cache hit rate all stable pods together must
@@ -154,6 +157,7 @@ type Step struct {
 	// +kubebuilder:validation:Maximum=100
 	SetWeight *int32 `json:"setWeight,omitempty"`
 	// Pause waits this long, for example 10m.
+	// +kubebuilder:validation:XValidation:rule="duration(self) > duration('0s')",message="must be positive"
 	Pause   *metav1.Duration `json:"pause,omitempty"`
 	Analyze *Analyze         `json:"analyze,omitempty"`
 }
@@ -176,6 +180,7 @@ type WarmUp struct {
 	// Timeout rolls back when the canary's cache hit rate has not reached a plateau
 	// that is high enough. It also bounds how long the samples may be held because
 	// of a low hit rate.
+	// +kubebuilder:validation:XValidation:rule="duration(self) > duration('0s')",message="must be positive"
 	// +optional
 	Timeout metav1.Duration `json:"timeout,omitzero"`
 	// MinHitRatePercent is the cache hit rate the canary must reach, relative to
@@ -185,8 +190,10 @@ type WarmUp struct {
 	MinHitRatePercent *int32 `json:"minHitRatePercent,omitempty"`
 }
 
+// +kubebuilder:validation:XValidation:rule="self.failureLimit < self.count",message="failureLimit must be below count"
 type Sampling struct {
 	// +kubebuilder:default="30s"
+	// +kubebuilder:validation:XValidation:rule="duration(self) > duration('0s')",message="must be positive"
 	// +optional
 	Interval metav1.Duration `json:"interval,omitzero"`
 	// Count is the number of samples. Inconclusive samples do not count.
@@ -200,6 +207,7 @@ type Sampling struct {
 	// Timeout rolls back when there were too few samples that count. It starts
 	// again when a hold restarts the step, and stops while the rollout is paused.
 	// +kubebuilder:default="1h"
+	// +kubebuilder:validation:XValidation:rule="duration(self) > duration('0s')",message="must be positive"
 	// +optional
 	Timeout metav1.Duration `json:"timeout,omitzero"`
 }
@@ -218,6 +226,7 @@ type Metrics struct {
 type Analysis struct {
 	// Window is the range of each metric sample.
 	// +kubebuilder:default="1m"
+	// +kubebuilder:validation:XValidation:rule="duration(self) > duration('0s')",message="must be positive"
 	// +optional
 	Window metav1.Duration `json:"window,omitzero"`
 	// MinRequests is needed per version and window for a sample to count.
@@ -291,10 +300,11 @@ type Replacement struct {
 	// WarmUpTimeout bounds the wait for a plateau of the canary's hit rate between
 	// two replacements. After it, the rollout continues with a warning.
 	// +kubebuilder:default="10m"
+	// +kubebuilder:validation:XValidation:rule="duration(self) > duration('0s')",message="must be positive"
 	// +optional
 	WarmUpTimeout metav1.Duration `json:"warmUpTimeout,omitzero"`
 	// HealthCheck samples the check Health between two replacements.
-	// +kubebuilder:default={interval: "15s", count: 3}
+	// +kubebuilder:default={interval: "15s", count: 3, failureLimit: 1}
 	// +optional
 	HealthCheck Sampling `json:"healthCheck,omitzero"`
 }

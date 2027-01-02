@@ -7,6 +7,8 @@ import (
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 
 	"llm-d-rollout/api/v1alpha1"
 	"llm-d-rollout/test/internal/testkube"
@@ -93,7 +95,21 @@ func TestSchemaRejectsInvalidSpecs(t *testing.T) {
 	}{
 		"two_actions_in_a_step": {func(s *v1alpha1.InferenceCanarySpec) { s.Steps[0].Pause = &metav1.Duration{Duration: time.Minute} }, "exactly one of"},
 		"surge_above_1":         {func(s *v1alpha1.InferenceCanarySpec) { s.Replacement.MaxSurge = new(int32(2)) }, "less than or equal to 1"},
-		"weight_above_100":      {func(s *v1alpha1.InferenceCanarySpec) { s.Steps[0].SetWeight = &percent }, "less than or equal to 100"},
+		"no_pod_left_to_serve": {func(s *v1alpha1.InferenceCanarySpec) {
+			s.StableReplicas, s.Replacement.MaxSurge = 1, new(int32(0))
+		}, "maxSurge 0 needs stableReplicas of at least 2"},
+		"no_deployment":   {func(s *v1alpha1.InferenceCanarySpec) { s.Canary.DeploymentRef.Name = "" }, "spec.canary.deploymentRef.name"},
+		"no_replicas":     {func(s *v1alpha1.InferenceCanarySpec) { s.StableReplicas = 0 }, "spec.stableReplicas"},
+		"empty_step":      {func(s *v1alpha1.InferenceCanarySpec) { s.Steps[0] = v1alpha1.Step{} }, "exactly one of"},
+		"negative_window": {func(s *v1alpha1.InferenceCanarySpec) { s.Analysis.Window.Duration = -time.Minute }, "spec.analysis.window: Invalid value"},
+		"pause_of_0":      {func(s *v1alpha1.InferenceCanarySpec) { s.Steps[0] = v1alpha1.Step{Pause: &metav1.Duration{}} }, "spec.steps[0].pause: Invalid value"},
+		"step_that_cannot_fail": {func(s *v1alpha1.InferenceCanarySpec) {
+			s.Steps[1].Analyze.FailureLimit = new(int32(3))
+		}, "spec.steps[1].analyze: Invalid value"},
+		"health_check_that_cannot_fail": {func(s *v1alpha1.InferenceCanarySpec) {
+			s.Replacement.HealthCheck.Count = 1
+		}, "spec.replacement.healthCheck: Invalid value"},
+		"weight_above_100": {func(s *v1alpha1.InferenceCanarySpec) { s.Steps[0].SetWeight = &percent }, "less than or equal to 100"},
 		"quantile_of_1": {func(s *v1alpha1.InferenceCanarySpec) {
 			s.Analysis.Checks = map[string]v1alpha1.Check{"Health": {"itlP95": {Quantile: new(1.0)}}}
 		}, "should be less than 1"},
@@ -107,6 +123,38 @@ func TestSchemaRejectsInvalidSpecs(t *testing.T) {
 			test.change(&canary.Spec)
 			if err := admin.Create(t.Context(), canary); err == nil || !strings.Contains(err.Error(), test.want) {
 				t.Errorf("error = %v, want one with %q", err, test.want)
+			}
+		})
+	}
+}
+
+// A stored duration that Go cannot parse would break listing every InferenceCanary.
+func TestSchemaRejectsMalformedDurations(t *testing.T) {
+	t.Parallel()
+	namespace := testkube.NewNamespace(t, admin, "durations")
+	for _, path := range []string{
+		"progressTimeout",
+		"stableDisruption.timeout",
+		"analysis.window",
+		"replacement.warmUpTimeout",
+		"replacement.healthCheck.interval",
+		"replacement.healthCheck.timeout",
+	} {
+		t.Run(path, func(t *testing.T) {
+			canary := newCanary()
+			canary.Namespace = namespace.Name
+			content, err := runtime.DefaultUnstructuredConverter.ToUnstructured(canary)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fields := append([]string{"spec"}, strings.Split(path, ".")...)
+			if err := unstructured.SetNestedField(content, "10 minutes", fields...); err != nil {
+				t.Fatal(err)
+			}
+			object := &unstructured.Unstructured{Object: content}
+			object.SetGroupVersionKind(v1alpha1.GroupVersion.WithKind("InferenceCanary"))
+			if err := admin.Create(t.Context(), object); err == nil || !strings.Contains(err.Error(), "spec."+path+": Invalid value") {
+				t.Errorf("Create() = %v, want an invalid spec.%s", err, path)
 			}
 		})
 	}

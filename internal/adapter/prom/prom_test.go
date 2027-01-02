@@ -197,7 +197,7 @@ func TestSignalsTellWhichNeedAQuantile(t *testing.T) {
 
 func TestInvalidProfiles(t *testing.T) {
 	tests := map[string]struct{ old, new, want string }{
-		"required_signal_missing":   {"requests:", "hitRate2:", "signal requests is required"},
+		"required_signal_missing":   {"requests:", "hitRate2:", "requests is required"},
 		"malformed_template":        {`hit_rate{pod=~"{{.Pods}}"}`, `hit_rate{pod=~"{{.Pods"}`, "hitRate"},
 		"unknown_variable":          {`hit_rate{pod=~"{{.Pods}}"}`, "x{{.Revision}}", "Revision"},
 		"quantile_of_a_hit_rate":    {`hit_rate{pod=~"{{.Pods}}"}`, "x{{.Quantile}}", "hitRate must not use {{.Quantile}}"},
@@ -231,10 +231,10 @@ func TestSelectMergesQueriesOverTheProfile(t *testing.T) {
 			map[string]string{"queue": "queue{{.Quantile}}", "ttft": "mean_ttft", HitRate: ""},
 			map[string]bool{Requests: false, ErrorRate: false, "custom": false, "ttft": false, "queue": true}, "",
 		},
-		"unknown_profile":         {"typo", nil, nil, `no metrics profile "typo"`},
-		"unknown_variable":        {"engine", map[string]string{"queue": "{{.Pod}}"}, nil, "metrics.signals: render signal queue"},
-		"malformed_template":      {"engine", map[string]string{"queue": "{{.Pods"}, nil, "metrics.signals: parse signal queue"},
-		"required_signal_removed": {"engine", map[string]string{Requests: ""}, nil, "signal requests is required"},
+		"unknown_profile":         {"typo", nil, nil, "metrics.profile typo is not in"},
+		"unknown_variable":        {"engine", map[string]string{"queue": "{{.Pod}}"}, nil, "metrics.signals.queue is invalid"},
+		"malformed_template":      {"engine", map[string]string{"queue": "{{.Pods"}, nil, "metrics.signals.queue is invalid"},
+		"required_signal_removed": {"engine", map[string]string{Requests: ""}, nil, "requests is required"},
 		"quantile_of_a_hit_rate":  {"engine", map[string]string{HitRate: "x{{.Quantile}}"}, nil, "hitRate must not use {{.Quantile}}"},
 	}
 	for name, test := range tests {

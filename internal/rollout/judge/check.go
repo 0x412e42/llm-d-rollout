@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"math"
 	"slices"
+
+	"llm-d-rollout/internal/rollout/field"
 )
 
 // Check lists what a sample must meet.
@@ -26,28 +28,33 @@ type Criterion struct {
 }
 
 // Validate takes the signals of the profile, each with whether its query needs a
-// quantile.
+// quantile. They are nil if the profile has a problem of its own, and then only the
+// rest is checked.
 func (c Check) Validate(profile string, signals map[string]bool) error {
-	if len(c) == 0 {
-		return errors.New("neither the presets of the controller nor analysis.checks have criteria for it")
-	}
+	var problems []error
 	for _, criterion := range c {
-		if err := criterion.validate(profile, signals); err != nil {
-			return fmt.Errorf("criterion %s: %w", criterion.Name, err)
-		}
+		problems = append(problems, field.Prefix(criterion.Name+".", criterion.validate(profile, signals)))
 	}
-	return nil
+	return errors.Join(problems...)
 }
 
 func (c Criterion) validate(profile string, signals map[string]bool) error {
+	var limits error
+	if (c.MaxIncreasePercent == nil) == (c.MaxIncreasePoints == nil) {
+		limits = errors.New("maxIncreasePercent or maxIncreasePoints is required, and not both")
+	}
+	return errors.Join(c.validateSignal(profile, signals), limits)
+}
+
+func (c Criterion) validateSignal(profile string, signals map[string]bool) error {
 	needsQuantile, defined := signals[c.Signal.Name]
 	switch {
 	case c.Signal.Name == "":
 		return errors.New("signal is required")
-	case (c.MaxIncreasePercent == nil) == (c.MaxIncreasePoints == nil):
-		return errors.New("exactly one of maxIncreasePercent and maxIncreasePoints is required")
+	case signals == nil:
+		return nil
 	case !defined:
-		return fmt.Errorf("the metrics profile %s has no signal %s", profile, c.Signal.Name)
+		return fmt.Errorf("signal %s is not in the metrics profile %s", c.Signal.Name, profile)
 	case needsQuantile && c.Signal.Quantile == 0:
 		return fmt.Errorf("quantile is required, because signal %s of the metrics profile %s uses {{.Quantile}}", c.Signal.Name, profile)
 	case !needsQuantile && c.Signal.Quantile != 0:

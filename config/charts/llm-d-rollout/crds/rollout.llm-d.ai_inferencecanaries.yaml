@@ -160,6 +160,9 @@ spec:
                     default: 1m
                     description: Window is the range of each metric sample.
                     type: string
+                    x-kubernetes-validations:
+                    - message: must be positive
+                      rule: duration(self) > duration('0s')
                 type: object
               canary:
                 properties:
@@ -262,6 +265,9 @@ spec:
                   ProgressTimeout bounds waiting for canary pods and for the router to
                   apply a share. Exceeding it rolls back.
                 type: string
+                x-kubernetes-validations:
+                - message: must be positive
+                  rule: duration(self) > duration('0s')
               promotion:
                 default: {}
                 properties:
@@ -281,6 +287,7 @@ spec:
                   healthCheck:
                     default:
                       count: 3
+                      failureLimit: 1
                       interval: 15s
                     description: HealthCheck samples the check Health between two
                       replacements.
@@ -301,13 +308,22 @@ spec:
                       interval:
                         default: 30s
                         type: string
+                        x-kubernetes-validations:
+                        - message: must be positive
+                          rule: duration(self) > duration('0s')
                       timeout:
                         default: 1h
                         description: |-
                           Timeout rolls back when there were too few samples that count. It starts
                           again when a hold restarts the step, and stops while the rollout is paused.
                         type: string
+                        x-kubernetes-validations:
+                        - message: must be positive
+                          rule: duration(self) > duration('0s')
                     type: object
+                    x-kubernetes-validations:
+                    - message: failureLimit must be below count
+                      rule: self.failureLimit < self.count
                   maxSurge:
                     default: 1
                     description: |-
@@ -324,6 +340,9 @@ spec:
                       WarmUpTimeout bounds the wait for a plateau of the canary's hit rate between
                       two replacements. After it, the rollout continues with a warning.
                     type: string
+                    x-kubernetes-validations:
+                    - message: must be positive
+                      rule: duration(self) > duration('0s')
                 type: object
               stableDisruption:
                 default: {}
@@ -348,6 +367,9 @@ spec:
                       Timeout rolls back when the cache has not warmed up. It also bounds the
                       wait for the hit rates to settle after a router restart.
                     type: string
+                    x-kubernetes-validations:
+                    - message: must be positive
+                      rule: duration(self) > duration('0s')
                 type: object
               stableReplicas:
                 description: |-
@@ -385,12 +407,18 @@ spec:
                         interval:
                           default: 30s
                           type: string
+                          x-kubernetes-validations:
+                          - message: must be positive
+                            rule: duration(self) > duration('0s')
                         timeout:
                           default: 1h
                           description: |-
                             Timeout rolls back when there were too few samples that count. It starts
                             again when a hold restarts the step, and stops while the rollout is paused.
                           type: string
+                          x-kubernetes-validations:
+                          - message: must be positive
+                            rule: duration(self) > duration('0s')
                         warmUp:
                           description: |-
                             WarmUp bounds the wait for a warm canary cache before the first sample. It
@@ -410,11 +438,20 @@ spec:
                                 that is high enough. It also bounds how long the samples may be held because
                                 of a low hit rate.
                               type: string
+                              x-kubernetes-validations:
+                              - message: must be positive
+                                rule: duration(self) > duration('0s')
                           type: object
                       type: object
+                      x-kubernetes-validations:
+                      - message: failureLimit must be below count
+                        rule: self.failureLimit < self.count
                     pause:
                       description: Pause waits this long, for example 10m.
                       type: string
+                      x-kubernetes-validations:
+                      - message: must be positive
+                        rule: duration(self) > duration('0s')
                     setWeight:
                       description: |-
                         SetWeight is the canary's percent of traffic. From one pod's share upwards,
@@ -443,6 +480,11 @@ spec:
             - steps
             - versionLabel
             type: object
+            x-kubernetes-validations:
+            - fieldPath: .replacement.maxSurge
+              message: maxSurge 0 needs stableReplicas of at least 2, or no pod is
+                left to serve
+              rule: self.replacement.maxSurge > 0 || self.stableReplicas > 1
           status:
             description: |-
               InferenceCanaryStatus is written only by the controller and is sufficient to

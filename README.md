@@ -334,8 +334,9 @@ The latency of whole requests depends on the length of the answers, so it suits 
 that get similar requests. To use the criterion in every InferenceCanary, add it to
 `analysisPresets.Latency.criteria` of the chart values instead.
 
-A spec with an unknown check, or a criterion that does not fit the signals, sets `Degraded`
-and names the problem. The controller refuses to start with a preset that is invalid or fits
+The API server rejects a spec with missing fields or values out of bounds. What depends on the
+presets, the metrics profile or the order of the steps, such as an unknown check, is found by
+the controller: it sets `Degraded`, which lists every problem with its field. The controller refuses to start with a preset that is invalid or fits
 no profile.
 
 Two failures do not belong to a criterion, and every check has them: more than

@@ -13,11 +13,11 @@ func TestCheckValidation(t *testing.T) {
 	}{
 		"valid":            {func(*Criterion) {}, ""},
 		"no_signal":        {func(c *Criterion) { c.Signal = Signal{} }, "signal is required"},
-		"unknown_signal":   {func(c *Criterion) { c.Signal.Name = "e2e" }, "criterion itlP95: the metrics profile engine has no signal e2e"},
+		"unknown_signal":   {func(c *Criterion) { c.Signal.Name = "e2e" }, "itlP95.signal e2e is not in the metrics profile engine"},
 		"missing_quantile": {func(c *Criterion) { c.Signal.Quantile = 0 }, "quantile is required"},
 		"useless_quantile": {func(c *Criterion) { c.Signal.Name = "errorRate" }, "quantile has no effect"},
-		"no_limit":         {func(c *Criterion) { c.MaxIncreasePercent = nil }, "exactly one of"},
-		"both_limits":      {func(c *Criterion) { c.MaxIncreasePoints = new(5) }, "exactly one of"},
+		"no_limit":         {func(c *Criterion) { c.MaxIncreasePercent = nil }, "itlP95.maxIncreasePercent or maxIncreasePoints is required, and not both"},
+		"both_limits":      {func(c *Criterion) { c.MaxIncreasePoints = new(5) }, "itlP95.maxIncreasePercent or maxIncreasePoints is required, and not both"},
 		"limit_of_zero":    {func(c *Criterion) { *c.MaxIncreasePercent = 0 }, ""},
 	}
 	for name, test := range tests {

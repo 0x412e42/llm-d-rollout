@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -107,7 +108,7 @@ func TestCriteriaOfTheResourceAreApplied(t *testing.T) {
 	canary.Spec.Analysis.Checks = map[string]v1alpha1.Check{"Health": {"itlP95": {Signal: "typo"}}}
 	p.Create(canary)
 	p.WaitForStatus(20*time.Second, func(s v1alpha1.InferenceCanaryStatus) bool {
-		return meta.IsStatusConditionTrue(s.Conditions, "Degraded") && strings.Contains(s.Message, "has no signal typo")
+		return meta.IsStatusConditionTrue(s.Conditions, "Degraded") && strings.Contains(s.Message, "analysis.checks.Health.itlP95.signal typo is not in the metrics profile")
 	})
 	p.UpdateSpec(func(s *v1alpha1.InferenceCanarySpec) {
 		s.Analysis.Checks = map[string]v1alpha1.Check{"Health": {"itlP95": {Quantile: new(0.9), MaxIncreasePercent: new(int32(500))}}}
@@ -115,6 +116,37 @@ func TestCriteriaOfTheResourceAreApplied(t *testing.T) {
 	p.WaitForPhase(20*time.Second, "Stable")
 	p.StartRollout("v2")
 	waitForPromotion(p)
+}
+
+func TestDegradedListsEveryProblem(t *testing.T) {
+	t.Parallel()
+	p := newPool(t, "problems")
+	startController(t, p)
+	canary := newCanary()
+	canary.Spec.Metrics.Signals = map[string]string{"itl": "{{.Pod}}", "ttft": "{{"}
+	canary.Spec.Analysis.Checks = map[string]v1alpha1.Check{
+		"Latncy": {},
+		"Health": {"errorRate": {MaxIncreasePercent: new(int32(5))}},
+	}
+	canary.Spec.Replacement.WarmUpTimeout = metav1.Duration{Duration: time.Second}
+	canary.Spec.Steps = canary.Spec.Steps[1:]
+	p.Create(canary)
+	p.WaitForStatus(20*time.Second, func(s v1alpha1.InferenceCanaryStatus) bool {
+		return meta.IsStatusConditionTrue(s.Conditions, "Degraded")
+	})
+	problems := strings.Split(meta.FindStatusCondition(p.Status().Conditions, "Degraded").Message, "\n")
+	want := []string{
+		"metrics.signals.itl is invalid",
+		"metrics.signals.ttft is invalid",
+		"analysis.checks.Health.errorRate.maxIncreasePercent or maxIncreasePoints is required, and not both",
+		"analysis.checks.Latency.errorRate.maxIncreasePercent or maxIncreasePoints is required, and not both",
+		"analysis.checks.Latncy has no criteria",
+		"replacement.warmUpTimeout must exceed 3s",
+		"steps[0].analyze needs an earlier setWeight above 0",
+	}
+	if !slices.EqualFunc(problems, want, strings.HasPrefix) {
+		t.Errorf("Degraded lists:\n%s\nwant:\n%s", strings.Join(problems, "\n"), strings.Join(want, "\n"))
+	}
 }
 
 func TestSignalsOfTheResourceAreMergedOverTheProfile(t *testing.T) {
@@ -126,7 +158,7 @@ func TestSignalsOfTheResourceAreMergedOverTheProfile(t *testing.T) {
 	canary.Spec.Metrics.Signals = map[string]string{"itl": "time_to_first_token{{.Pod}}"}
 	p.Create(canary)
 	p.WaitForStatus(20*time.Second, func(s v1alpha1.InferenceCanaryStatus) bool {
-		return meta.IsStatusConditionTrue(s.Conditions, "Degraded") && strings.Contains(s.Message, "metrics.signals: render signal itl")
+		return meta.IsStatusConditionTrue(s.Conditions, "Degraded") && strings.Contains(s.Message, "metrics.signals.itl is invalid")
 	})
 	p.UpdateSpec(func(s *v1alpha1.InferenceCanarySpec) {
 		s.Metrics.Signals = map[string]string{"itl": "time_to_first_token{{.Quantile}}", "queue": "inter_token_latency{{.Pods}}"}

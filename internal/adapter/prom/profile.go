@@ -12,6 +12,7 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
+	"llm-d-rollout/internal/rollout/field"
 	"llm-d-rollout/internal/rollout/judge"
 )
 
@@ -56,7 +57,7 @@ func ParseProfiles(content []byte) (Profiles, error) {
 	for name, queries := range definitions {
 		profile, err := Profile{}.With(queries)
 		if err != nil {
-			problems = append(problems, fmt.Errorf("metrics profile %s: %w", name, err))
+			problems = append(problems, field.Prefix("metrics profile "+name+": ", err))
 		}
 		profiles[name] = profile
 	}
@@ -67,11 +68,11 @@ func ParseProfiles(content []byte) (Profiles, error) {
 func (p Profiles) Select(name string, queries map[string]string) (Profile, error) {
 	profile, known := p[name]
 	if !known {
-		return nil, fmt.Errorf("the controller has no metrics profile %q", name)
+		return nil, fmt.Errorf("metrics.profile %s is not in the values of the controller chart", name)
 	}
 	merged, err := profile.With(queries)
 	if err != nil {
-		return nil, fmt.Errorf("metrics.signals: %w", err)
+		return nil, field.Prefix("metrics.signals.", err)
 	}
 	return merged, nil
 }
@@ -89,17 +90,17 @@ func (p Profile) With(queries map[string]string) (Profile, error) {
 		}
 		parsed, err := parseQuery(signal, queries[signal])
 		if err != nil {
-			problems = append(problems, err)
+			problems = append(problems, fmt.Errorf("%s is invalid: %w", signal, err))
 			continue
 		}
 		merged[signal] = parsed
 	}
 	if !merged.Defines(Requests) && queries[Requests] == "" {
-		problems = append(problems, fmt.Errorf("signal %s is required", Requests))
+		problems = append(problems, fmt.Errorf("%s is required", Requests))
 	}
 	for _, signal := range []string{Requests, HitRate} {
 		if merged[signal].usesQuantile {
-			problems = append(problems, fmt.Errorf("signal %s must not use {{.Quantile}}", signal))
+			problems = append(problems, fmt.Errorf("%s must not use {{.Quantile}}", signal))
 		}
 	}
 	return merged, errors.Join(problems...)
@@ -109,7 +110,7 @@ func (p Profile) With(queries map[string]string) (Profile, error) {
 func parseQuery(signal, text string) (query, error) {
 	parsed, err := template.New(signal).Option("missingkey=error").Parse(text)
 	if err != nil {
-		return query{}, fmt.Errorf("parse signal %s: %w", signal, err)
+		return query{}, err
 	}
 	q := query{Template: parsed}
 	if _, err := q.render(judge.Signal{Name: signal}, "namespace", []string{"pod"}, time.Minute); err == nil {
@@ -134,7 +135,11 @@ func (p Profile) Signals() map[string]bool {
 }
 
 func (p Profile) Render(signal judge.Signal, namespace string, pods []string, window time.Duration) (string, error) {
-	return p[signal.Name].render(signal, namespace, pods, window)
+	text, err := p[signal.Name].render(signal, namespace, pods, window)
+	if err != nil {
+		return "", fmt.Errorf("render signal %s: %w", signal, err)
+	}
+	return text, nil
 }
 
 func (q query) render(signal judge.Signal, namespace string, pods []string, window time.Duration) (string, error) {
@@ -144,7 +149,7 @@ func (q query) render(signal judge.Signal, namespace string, pods []string, wind
 	}
 	var text strings.Builder
 	if err := q.Execute(&text, values); err != nil {
-		return "", fmt.Errorf("render signal %s: %w", signal, err)
+		return "", err
 	}
 	return text.String(), nil
 }

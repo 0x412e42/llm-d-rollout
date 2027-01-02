@@ -9,6 +9,7 @@ import (
 	"slices"
 	"time"
 
+	"llm-d-rollout/internal/rollout/field"
 	"llm-d-rollout/internal/rollout/judge"
 	"llm-d-rollout/internal/rollout/layout"
 )
@@ -26,14 +27,16 @@ type Spec struct {
 	DisruptionTimeout time.Duration
 	Window            time.Duration
 	Profile           MetricsProfile
-	Checks            map[string]judge.Check
+	Checks            Checks
 	Limits            judge.Limits
 	Paused            bool
 	Abort             bool
 }
 
+type Checks map[string]judge.Check
+
 type MetricsProfile struct {
-	Name string
+	Name    string
 	Problem string
 	HitRate bool
 	// Signals tells for each signal whether its query needs a quantile.
@@ -49,56 +52,49 @@ type Replacement struct {
 }
 
 func (s Spec) Validate() error {
-	if s.CanaryDeployment == "" {
-		return errors.New("canary.deploymentRef.name is required")
-	}
-	if s.StableReplicas < 1 {
-		return errors.New("stableReplicas must be at least 1")
-	}
-	if err := s.Profile.validate(); err != nil {
-		return err
-	}
-	if s.Window <= 0 {
-		return errors.New("analysis.window must be positive")
-	}
-	if s.DisruptionTimeout <= s.plateauTime() {
-		return fmt.Errorf("stableDisruption.timeout must exceed %s, the time needed to observe a plateau", s.plateauTime())
-	}
-	if err := s.validateChecks(); err != nil {
-		return err
-	}
-	if err := s.validateReplacement(); err != nil {
-		return err
-	}
+	return errors.Join(
+		s.Profile.validate(),
+		field.Prefix("analysis.checks.", s.Checks.validate(s.Profile)),
+		field.Prefix("stableDisruption.", exceedsPlateau("timeout", s.DisruptionTimeout, s.Window)),
+		field.Prefix("replacement.", s.Replacement.validate(s.Window)),
+		s.validateSteps(),
+	)
+}
+
+func (s Spec) validateSteps() error {
+	var problems []error
 	for i, step := range s.Steps {
 		if step == nil {
-			return fmt.Errorf("steps[%d]: one of setWeight, pause, analyze is required", i)
+			problems = append(problems, fmt.Errorf("steps[%d] needs one of setWeight, pause, analyze", i))
+			continue
 		}
-		if err := step.validate(s, s.Steps[:i]); err != nil {
-			return fmt.Errorf("steps[%d]: %w", i, err)
-		}
+		problems = append(problems, field.Prefix(fmt.Sprintf("steps[%d].", i), step.validate(s.Checks, s.Window, s.Steps[:i])))
 	}
-	return nil
+	return errors.Join(problems...)
 }
 
-func (s Spec) validateChecks() error {
-	for _, name := range slices.Sorted(maps.Keys(s.Checks)) {
-		if err := s.Checks[name].Validate(s.Profile.Name, s.Profile.Signals); err != nil {
-			return fmt.Errorf("check %s: %w", name, err)
+func (c Checks) validate(profile MetricsProfile) error {
+	var problems []error
+	for _, name := range slices.Sorted(maps.Keys(c)) {
+		if len(c[name]) == 0 {
+			problems = append(problems, fmt.Errorf("%s has no criteria, neither here nor in the presets of the controller", name))
+			continue
 		}
+		problems = append(problems, field.Prefix(name+".", c[name].Validate(profile.Name, profile.Signals)))
 	}
-	return nil
+	return errors.Join(problems...)
 }
 
-func (s Spec) validateReplacement() error {
-	if s.pool().MaxPods() < 2 {
-		return errors.New("replacement.maxSurge 0 needs stableReplicas of at least 2, or no pod is left to serve")
-	}
-	if s.Replacement.WarmUpTimeout <= s.plateauTime() {
-		return fmt.Errorf("replacement.warmUpTimeout must exceed %s, the time needed to observe a plateau", s.plateauTime())
-	}
-	if err := s.Replacement.HealthCheck.validateSampling(s); err != nil {
-		return fmt.Errorf("replacement.healthCheck.%w", err)
+func (r Replacement) validate(window time.Duration) error {
+	return errors.Join(
+		exceedsPlateau("warmUpTimeout", r.WarmUpTimeout, window),
+		field.Prefix("healthCheck.", r.HealthCheck.validateTimeout(window)),
+	)
+}
+
+func exceedsPlateau(name string, timeout, window time.Duration) error {
+	if plateau := plateauTime(window); timeout <= plateau {
+		return fmt.Errorf("%s must exceed %s, the time needed to observe a plateau", name, plateau)
 	}
 	return nil
 }
@@ -115,7 +111,11 @@ func (s Spec) pool() layout.Pool {
 }
 
 func (s Spec) plateauTime() time.Duration {
-	return judge.WarmUpWindows * s.Window
+	return plateauTime(s.Window)
+}
+
+func plateauTime(window time.Duration) time.Duration {
+	return judge.WarmUpWindows * window
 }
 
 func (s Spec) signals() []judge.Signal {

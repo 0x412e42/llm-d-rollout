@@ -82,14 +82,14 @@ func toAnalyze(check string, warmUp v1alpha1.WarmUp, in v1alpha1.Sampling) rollo
 
 // toChecks includes the unused checks of the resource, so that mistakes in them
 // are reported.
-func toChecks(in v1alpha1.InferenceCanarySpec, presets Presets) map[string]judge.Check {
+func toChecks(in v1alpha1.InferenceCanarySpec, presets Presets) rollout.Checks {
 	names := append(slices.Collect(maps.Keys(in.Analysis.Checks)), healthCheck)
 	for _, step := range in.Steps {
 		if step.Analyze != nil {
 			names = append(names, step.Analyze.Check)
 		}
 	}
-	checks := map[string]judge.Check{}
+	checks := rollout.Checks{}
 	for _, name := range names {
 		checks[name] = toCheck(presets.resolve(name, in.Analysis.Checks).Criteria)
 	}

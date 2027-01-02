@@ -64,30 +64,30 @@ func TestChecksMergePresetsAndOverrides(t *testing.T) {
 	}
 	tests := map[string]struct {
 		overrides map[string]v1alpha1.Check
-		want      map[string]judge.Check
+		want      rollout.Checks
 	}{
-		"presets": {nil, map[string]judge.Check{
+		"presets": {nil, rollout.Checks{
 			"Health": {errorRate, tokens}, "Latency": {errorRate, tokens, firstToken},
 		}},
 		"preset_and_those_that_include_it": {
 			map[string]v1alpha1.Check{"Health": {"itlP95": {MaxIncreasePercent: new(int32(0))}}},
-			map[string]judge.Check{"Health": {errorRate, strictTokens}, "Latency": {errorRate, strictTokens, firstToken}},
+			rollout.Checks{"Health": {errorRate, strictTokens}, "Latency": {errorRate, strictTokens, firstToken}},
 		},
 		"included_criterion_of_one_preset": {
 			map[string]v1alpha1.Check{"Latency": {"itlP95": {MaxIncreasePercent: new(int32(50))}}},
-			map[string]judge.Check{"Health": {errorRate, tokens}, "Latency": {errorRate, lenientTokens, firstToken}},
+			rollout.Checks{"Health": {errorRate, tokens}, "Latency": {errorRate, lenientTokens, firstToken}},
 		},
 		"every_other_field": {
 			map[string]v1alpha1.Check{"Latency": {"ttftP99": {Quantile: new(0.9), CacheSensitive: new(false), MinRequests: new(int32(0))}}},
-			map[string]judge.Check{"Health": {errorRate, tokens}, "Latency": {errorRate, tokens, changedFirstToken}},
+			rollout.Checks{"Health": {errorRate, tokens}, "Latency": {errorRate, tokens, changedFirstToken}},
 		},
 		"added_criterion": {
 			map[string]v1alpha1.Check{"Latency": {"e2eP50": requestOverride}},
-			map[string]judge.Check{"Health": {errorRate, tokens}, "Latency": {request, errorRate, tokens, firstToken}},
+			rollout.Checks{"Health": {errorRate, tokens}, "Latency": {request, errorRate, tokens, firstToken}},
 		},
 		"own_check": {
 			map[string]v1alpha1.Check{"EndToEnd": {"e2eP50": requestOverride}},
-			map[string]judge.Check{"Health": {errorRate, tokens}, "Latency": {errorRate, tokens, firstToken}, "EndToEnd": {request}},
+			rollout.Checks{"Health": {errorRate, tokens}, "Latency": {errorRate, tokens, firstToken}, "EndToEnd": {request}},
 		},
 	}
 	for name, test := range tests {
@@ -158,7 +158,7 @@ func TestInvalidPresets(t *testing.T) {
 		"unknown_field":   {strings.Replace(testPresets, "quantile: 0.95", "quantil: 0.95", 1), `unknown field "quantil"`},
 		"unknown_include": {strings.Replace(testPresets, "include: Health", "include: Helth", 1), "analysis preset Latency: includes the unknown preset Helth"},
 		"cycle":           {strings.Replace(testPresets, "Health:\n", "Health:\n  include: Latency\n", 1), "analysis preset Health: includes itself"},
-		"unknown_signal":  {strings.Replace(testPresets, "signal: ttft", "signal: tfft", 1), "has no signal tfft"},
+		"unknown_signal":  {strings.Replace(testPresets, "signal: ttft", "signal: tfft", 1), "analysis preset Latency: ttftP99.signal tfft is not in the metrics profile"},
 		"no_quantile":     {strings.Replace(testPresets, "quantile: 0.95, ", "", 1), "quantile is required"},
 		"no_criteria":     {testPresets + "Empty: {}", "analysis preset Empty"},
 	}

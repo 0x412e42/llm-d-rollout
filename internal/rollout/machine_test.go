@@ -1318,13 +1318,12 @@ func TestStepValidation(t *testing.T) {
 	}{
 		"cache_sensitive":                  {[]Step{SetWeight(10), analyze("Latency", warmUp)}, ""},
 		"not_cache_sensitive":              {[]Step{SetWeight(10), analyze("Health", WarmUp{})}, ""},
-		"warm_up_shorter_than_a_plateau":   {[]Step{SetWeight(10), analyze("Latency", WarmUp{Timeout: time.Minute})}, "steps[1]: analyze.warmUp.timeout"},
+		"warm_up_shorter_than_a_plateau":   {[]Step{SetWeight(10), analyze("Latency", WarmUp{Timeout: time.Minute})}, "steps[1].analyze.warmUp.timeout"},
 		"no_minimum_hit_rate":              {[]Step{SetWeight(10), analyze("Latency", WarmUp{Timeout: time.Hour})}, "minHitRatePercent is required"},
 		"analysis_without_stable_traffic":  {[]Step{SetWeight(100), analyze("Health", WarmUp{})}, "no stable traffic"},
 		"analysis_without_canary_traffic":  {[]Step{analyze("Health", WarmUp{})}, "earlier setWeight"},
 		"timeout_shorter_than_the_samples": {[]Step{SetWeight(10), short}, "analyze.timeout"},
 		"pause":                            {[]Step{SetWeight(10), Pause(time.Minute)}, ""},
-		"negative_pause":                   {[]Step{SetWeight(10), Pause(-time.Minute)}, "pause must be positive"},
 		"empty_step":                       {[]Step{nil}, "one of setWeight, pause, analyze"},
 	}
 	for name, test := range tests {
@@ -1349,7 +1348,6 @@ func TestReplacementValidation(t *testing.T) {
 		change func(*Spec)
 		want   string
 	}{
-		"no_pod_left_to_serve":             {func(s *Spec) { s.StableReplicas, s.Replacement.MaxSurge = 1, 0 }, "maxSurge 0"},
 		"timeout_shorter_than_a_plateau":   {func(s *Spec) { s.Replacement.WarmUpTimeout = time.Minute }, "warmUpTimeout"},
 		"timeout_shorter_than_the_samples": {func(s *Spec) { s.Replacement.HealthCheck.Timeout = time.Minute }, "healthCheck.timeout"},
 	}
