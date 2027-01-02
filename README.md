@@ -136,10 +136,10 @@ Between two replacements, also within one `setWeight`, the rollout:
    nothing to a cold pod while warm ones cope, so pods are not checked one by one. After
    `replacement.warmUpTimeout`, 10m by default, it continues with the event
    `ReplacementNotWarm`.
-2. runs `replacement.healthCheck`, an `analyze` with check `Health`. If it fails, the rollout
+2. runs `replacement.healthCheck`, an `analyze` with the check `Health`. If it fails, the rollout
    rolls back.
 
-TTFT is judged only where the steps have `analyze: Latency`. Promotion after the last step
+With the shipped presets, TTFT is judged only where the steps have `check: Latency`. Promotion after the last step
 works the same way up to 100%, so the last step needs no particular weight.
 
 A new `stableReplicas` applies from the next `setWeight` or promotion.
@@ -192,33 +192,29 @@ stops this timeout too, and has none of its own.
 
 EPP keeps its index of the caches in memory. After it restarts, requests miss the
 cache on both versions until it has learned the index again. When an EPP pod or its
-container starts during a rollout, the next `waitFor` or `analyze`, or the current
+container starts during a rollout, the next `analyze`, or the current
 one, holds with the `Paused` condition reason `RouterRestarted`. Once the hit rates
 of stable and canary have reached a plateau, that step starts over without its
 earlier samples. `stableDisruption.timeout` limits this hold too.
 
-`waitFor: Warm` finishes when the canary's hit rate has reached a plateau and is
-at least `waitFor.minHitRatePercent`, 80 by default, of the hit rate of stable. A
-lower plateau holds the share with the `Paused` condition reason
-`CanaryBelowStableHitRate` until the hit rate rises or `waitFor.timeout` expires.
-Set 0 to accept any plateau. Without enough stable traffic to compare with, as at
-`setWeight: 100`, a plateau is enough.
+Before its first sample, an `analyze` whose check has a cache-sensitive criterion, such as
+`Latency`, waits until the canary's hit rate has reached a plateau and is at least
+`warmUp.minHitRatePercent` of the hit rate of stable. A lower plateau holds the share with
+the `Paused` condition reason `CanaryBelowStableHitRate` until the hit rate rises or
+`warmUp.timeout` expires. Both settings default to those of the preset, 80 and 15m for
+`Latency`. Set `minHitRatePercent` to 0 to accept any plateau. Without enough stable traffic
+to compare with, a plateau is enough. The wait comes once per `setWeight`, and
+`analyze.timeout` starts after it.
 
-`minHitRatePercent` is only the gate of `waitFor`. TTFT depends on the miss rate, `1 -
+`minHitRatePercent` is only the gate before the samples. TTFT depends on the miss rate, `1 -
 hit rate`: if stable hits 90% and the canary 95% of that, 85.5%, the canary still
-prefills about 1.5 times as many tokens. So in `analyze: Latency` a slow TTFT fails a
+prefills about 1.5 times as many tokens. So a cache-sensitive criterion fails a
 sample only if the canary's hit rate is at most `analysis.maxHitRateGapPoints`, 3
 percentage points by default, below stable. Otherwise the sample is inconclusive, and
-the share is held with the same reason. If that lasts for the `timeout` of the preceding
-`waitFor`, the rollout rolls back with `WarmUpTimeout`, which does not reject the
-version. ITL, errors, and overflow fail a sample at any hit rate, and a sample within
-all limits passes at any hit rate.
-
-TTFT is judged by its p50, with the limit `analysis.maxTTFTIncreasePercent`, 20 by
-default. The p99 of both versions is only a guardrail against a much slower tail, with
-the limit `analysis.maxTTFTP99IncreasePercent`, 100 by default. If either version has
-fewer than 200 requests in the window, the guardrail is skipped: p99 is then close to the
-maximum.
+the share is held with the same reason. If that lasts for `warmUp.timeout`, the rollout
+rolls back with `WarmUpTimeout`, which does not reject the version. The other criteria and
+overflow fail a sample at any hit rate, and a sample within all limits passes at any hit
+rate.
 
 How long the canary takes to warm up also depends on `revisionGating.affinity` of the
 screener, which the controller does not read. The finer the key, the more prefixes the canary has to
@@ -247,9 +243,9 @@ a version was rolled back. Every cause rejects the version, except five:
   because a version had fewer than `minRequests` per window.
 - `StableWarmUpFailed`: stable stayed cold, which says nothing about the canary.
   Usually it had fewer than `minRequests` per window, or a pod did not become Ready.
-- `WarmUpTimeout`: for `waitFor.timeout`, the canary's hit rate did not plateau or
-  stayed below `minHitRatePercent`, or in a later `analyze: Latency` its TTFT was slow
-  while its hit rate stayed beyond `maxHitRateGapPoints`.
+- `WarmUpTimeout`: for `warmUp.timeout`, the canary's hit rate did not plateau or
+  stayed below `minHitRatePercent`, or during the samples a cache-sensitive criterion, such
+  as TTFT, was beyond its limit while the hit rate stayed beyond `maxHitRateGapPoints`.
   Usually its pods cannot hold the working set at their share. Raise
   `stableReplicas` or lower `setWeight` before a retry.
 
@@ -281,16 +277,74 @@ The controller sets them again when the next rollout starts or the current one i
 promoted, not before. The marks stay when the InferenceCanary is deleted or the
 controller is gone, and are removed the same way.
 
-### Signals
+### Checks
 
-| Signal | Source | Compared |
-|---|---|---|
-| ITL p95 | profile: `itlP95` | from the start |
-| Errors | `revision_selection_total` minus the requests that succeeded, from the profile: `requests`, `errorRate` | from the start |
-| Overflow | `revision_overflow_total` from the canary | from the start |
-| Canary without requests | `revision_selection_total` | from the start |
-| TTFT p50 | profile: `ttftP50` | after `waitFor: Warm`, if the hit rate is close to stable |
-| TTFT p99 | profile: `ttftP99` | like p50, with at least 200 requests per version |
+A step is one of `setWeight`, `analyze`, and `pause: <duration>`, which only waits.
+`analyze.check` names a check: a set of criteria that every sample must meet. The chart
+ships two in `analysisPresets`:
+
+| Check | Criterion | Limit | |
+|---|---|---|---|
+| `Health` | `errorRate` | +5 percentage points | |
+| | `itlP95` | +20% | |
+| `Latency`, includes `Health` | `ttftP50` | +20% | cache-sensitive |
+| | `ttftP99` | +100% | cache-sensitive, `minRequests: 200` |
+
+A criterion compares one signal of the canary with stable:
+
+| Field | Meaning |
+|---|---|
+| `signal` | Name of a signal in the [metrics profile](#metrics-profiles). |
+| `quantile` | Value of `{{.Quantile}}` in the query. Required if the query uses it, refused otherwise. |
+| `maxIncreasePercent` | Limit relative to stable, for latencies. |
+| `maxIncreasePoints` | Limit in percentage points, for signals that are a rate from 0 to 1. A [margin for noise](#limits) is added. Set exactly one of the two limits. |
+| `cacheSensitive` | The signal is worse on a cold cache. `analyze` [waits for a warm one](#holds-and-warm-up) first, and a low hit rate makes a failure inconclusive. |
+| `minRequests` | If a version has fewer in the window, the criterion is skipped. |
+
+The p99 of TTFT is only a guardrail against a much slower tail. With fewer than 200
+requests it is close to the maximum, so it is skipped.
+
+`spec.analysis.checks.<check>.<criterion>` changes a criterion of a preset, field by field, or
+adds one. A change of `Health` also applies to `Latency`, which includes it, and to
+`replacement.healthCheck`. A name without a preset declares a check of its own. If that is
+cache-sensitive, the step has to set both fields of `analyze.warmUp`.
+
+This example raises one limit and adds the latency of whole requests. First, define the
+signal in the values of the controller chart:
+
+```yaml
+metricsProfiles:
+  vllm:
+    e2e: >-
+      histogram_quantile({{.Quantile}}, sum by (le) (rate(vllm:e2e_request_latency_seconds_bucket{namespace="{{.Namespace}}",pod=~"{{.Pods}}"}[{{.Window}}])))
+```
+
+Then use it in the InferenceCanary:
+
+```yaml
+spec:
+  analysis:
+    checks:
+      Latency:
+        ttftP50: {maxIncreasePercent: 30}
+        e2eP90: {signal: e2e, quantile: 0.9, maxIncreasePercent: 25, cacheSensitive: true}
+```
+
+The latency of whole requests depends on the length of the answers, so it suits only versions
+that get similar requests. To use the criterion in every InferenceCanary, add it to
+`analysisPresets.Latency.criteria` of the chart values instead.
+
+A spec with an unknown check, or a criterion that does not fit the profile, sets `Degraded`
+and names the problem. The controller refuses to start with a preset that is invalid or fits
+no profile.
+
+Two failures do not belong to a criterion, and every check has them: more than
+`analysis.maxOverflowPercent` of the canary's requests went to another version because it was
+full, or the canary got no requests at all.
+
+The error rate does not come from the profile alone. Requests that EPP sent to a version,
+`revision_selection_total`, count as failed unless `requests` and `errorRate` of the profile
+say that they succeeded.
 
 A sample with fewer than `minRequests` per version does not count. The rollout holds its
 share until there is enough traffic, or until `analyze.timeout`, 1h by default, has
@@ -310,7 +364,8 @@ at `setWeight: 20`, the event `ShareDeviates` reports it once per `setWeight`.
 
 ### Metrics profiles
 
-A profile has one PromQL query for each signal of the model server. `spec.metrics.profile`
+A profile has one PromQL query for each signal of the model server. Any name is possible;
+`requests` is required, and `hitRate` has the special role below. `spec.metrics.profile`
 selects it: `vllm`, the default, `sglang`, or a name of your own. Profiles are in
 `metricsProfiles` of the chart values, which also describe the variables of a query.
 Helm merges values, so you can override a single signal.
@@ -334,23 +389,24 @@ traffic each pod gets, and a pod without traffic keeps its last value. A cold re
 of a stable pod can then hold the rollout until `stableDisruption.timeout`, although it
 does not affect the comparison.
 
-A change of the profiles restarts the controller, which refuses to start with an invalid
+A change of the profiles or presets restarts the controller, which refuses to start with an invalid
 one.
 
-Before a rollout starts, the controller runs every query on the pods of stable. If one
+Before a rollout starts, the controller runs the queries of `requests`, `hitRate`, and the
+checks it will use on the pods of stable. If one
 fails or has no data, the rollout does not start, and the condition `MetricsReady` is
 `False` and names the signal. The check repeats every 30 seconds. A stable version
 without traffic has no latencies, so its rollout waits as well.
 
 `hitRate` is optional. If a profile sets it to `null`, `status.hitRateGates` is `Off`:
 
-- `waitFor` finishes at once, and the holds for a cold stable or a restarted EPP do not
+- `analyze` does not wait for a warm canary, and the holds for a cold stable or a restarted EPP do not
   wait for a warm cache. The event `WarmUpSkipped` reports each of them.
-- A slow TTFT always fails a sample of `analyze: Latency`, even if the canary is only
-  cold. If the model server caches prefixes, use `analyze: Health` only.
+- Cache-sensitive criteria always fail a sample, even if the canary is only cold. If the
+  model server caches prefixes, do not use them.
 
 If the profile has a hit rate but a window has no data for it, the hit rate is unknown,
-not 0: the canary does not count as warm, and a slow TTFT is inconclusive.
+not 0: the canary does not count as warm, and a failed cache-sensitive criterion is inconclusive.
 
 ## Limits
 
@@ -358,13 +414,13 @@ not 0: the canary does not count as warm, and a slow TTFT is inconclusive.
   server with another.
 - The error rate is an estimate, because no metric reports errors per revision.
   A noise margin of `2 * sqrt(1/stable + 1/canary)` requests is added to
-  `maxErrorRateIncreasePercent`: 15 points at 700 and 230 requests, 4 points at
+  `maxIncreasePoints`: 15 points at 700 and 230 requests, 4 points at
   7000 and 3000. Use a longer `analysis.window` to detect smaller increases.
   Requests that are long compared to the window also look like errors.
 - A cache miss can take ten times as long as a hit. If about 1% of the requests miss, p99
   sits on the step between the two and can jump to the other side by chance, on either
   version. A healthy canary can then fail samples. If that happens, raise
-  `analysis.maxTTFTP99IncreasePercent` above the step, 1000 for the example.
+  `maxIncreasePercent` of `ttftP99` above the step, 1000 for the example.
 - If EPP is down, the standalone chart's Envoy sends requests to any Ready pod
   in the pool, including pending ones. The controller cannot prevent it.
 - A pod without any class label gets traffic until the controller labels it.

@@ -3,7 +3,20 @@
   "type": "object",
   "additionalProperties": false,
   "required": ["prometheusURL", "eppConfigMaps"],
-  "$defs": {"query": {"type": "string", "minLength": 1}},
+  "$defs": {
+    "criterion": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "signal": {"type": "string", "minLength": 1},
+        "quantile": {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1},
+        "maxIncreasePercent": {"type": "integer", "minimum": 0},
+        "maxIncreasePoints": {"type": "integer", "minimum": 0},
+        "cacheSensitive": {"type": "boolean"},
+        "minRequests": {"type": "integer", "minimum": 0}
+      }
+    }
+  },
   "properties": {
     "global": {"type": "object"},
     "image": {
@@ -22,15 +35,28 @@
       "type": "object",
       "additionalProperties": {
         "type": "object",
+        "required": ["requests"],
+        "properties": {"requests": {"type": "string", "minLength": 1}},
+        "additionalProperties": {"type": ["string", "null"]}
+      }
+    },
+    "analysisPresets": {
+      "type": "object",
+      "required": ["Health"],
+      "additionalProperties": {
+        "type": "object",
         "additionalProperties": false,
-        "required": ["requests", "errorRate", "itlP95", "ttftP50", "ttftP99"],
         "properties": {
-          "requests": {"$ref": "#/$defs/query"},
-          "errorRate": {"$ref": "#/$defs/query"},
-          "hitRate": {"type": ["string", "null"]},
-          "itlP95": {"$ref": "#/$defs/query"},
-          "ttftP50": {"$ref": "#/$defs/query"},
-          "ttftP99": {"$ref": "#/$defs/query"}
+          "include": {"type": "string", "minLength": 1},
+          "warmUp": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "timeout": {"type": "string", "minLength": 1},
+              "minHitRatePercent": {"type": "integer", "minimum": 0, "maximum": 100}
+            }
+          },
+          "criteria": {"type": "object", "additionalProperties": {"$ref": "#/$defs/criterion"}}
         }
       }
     },

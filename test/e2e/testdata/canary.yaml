@@ -11,11 +11,9 @@ spec:
   steps:
     - {setWeight: 20}
     - analyze: {check: Health, interval: 10s, count: 2, failureLimit: 1}
-    - waitFor: {check: Warm, interval: 10s, timeout: 8m}
-    - analyze: {check: Latency, interval: 10s, count: 3, failureLimit: 1}
+    - analyze: {check: Latency, warmUp: {timeout: 8m}, interval: 10s, count: 3, failureLimit: 1}
     - {setWeight: 50}
-    - waitFor: {check: Warm, interval: 10s, timeout: 8m}
-    - analyze: {check: Latency, interval: 10s, count: 6, failureLimit: 1}
+    - analyze: {check: Latency, warmUp: {timeout: 8m}, interval: 10s, count: 6, failureLimit: 1}
   analysis: {window: 30s}
   replacement:
     warmUpTimeout: 3m

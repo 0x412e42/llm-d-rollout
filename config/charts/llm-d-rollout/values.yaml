@@ -10,14 +10,16 @@ imagePullSecrets: []
 prometheusURL: ""
 
 # PromQL queries for the signals that spec.metrics.profile of an InferenceCanary
-# selects. Override a single signal, or add a profile with a name of your own.
+# selects. Override a single signal, add one with a name of your own for
+# analysisPresets or spec.analysis.checks, or add a profile.
 # Each query must return one number. A template can use only:
 #   {{.Namespace}}
 #   {{.Pods}}      regular expression that matches the pods of one version
 #   {{.Window}}    spec.analysis.window
-#   {{.Quantile}}  0.5, 0.95 or 0.99; only in itlP95 and ttftP*
-# requests counts all finished requests, errorRate is the fraction of them that
-# failed. Only hitRate is optional: set it to null to do without.
+#   {{.Quantile}}  quantile of the criterion, such as 0.95
+# requests, which is required, counts all finished requests. errorRate is the
+# fraction of them that failed. hitRate tells whether a cache is warm; set it to
+# null to do without.
 metricsProfiles:
   vllm:
     requests: >-
@@ -28,11 +30,10 @@ metricsProfiles:
     hitRate: >-
       sum(increase(vllm:prefix_cache_hits_total{namespace="{{.Namespace}}",pod=~"{{.Pods}}"}[{{.Window}}]))
       / sum(increase(vllm:prefix_cache_queries_total{namespace="{{.Namespace}}",pod=~"{{.Pods}}"}[{{.Window}}]))
-    itlP95: >-
+    itl: >-
       histogram_quantile({{.Quantile}}, sum by (le) (rate(vllm:inter_token_latency_seconds_bucket{namespace="{{.Namespace}}",pod=~"{{.Pods}}"}[{{.Window}}])))
-    ttftP50: &vllmTTFT >-
+    ttft: >-
       histogram_quantile({{.Quantile}}, sum by (le) (rate(vllm:time_to_first_token_seconds_bucket{namespace="{{.Namespace}}",pod=~"{{.Pods}}"}[{{.Window}}])))
-    ttftP99: *vllmTTFT
   # A starting point, not checked against a real SGLang server.
   sglang:
     requests: >-
@@ -43,11 +44,32 @@ metricsProfiles:
     hitRate: >-
       sum(increase(sglang:cached_tokens_total{namespace="{{.Namespace}}",pod=~"{{.Pods}}"}[{{.Window}}]))
       / sum(increase(sglang:prompt_tokens_total{namespace="{{.Namespace}}",pod=~"{{.Pods}}"}[{{.Window}}]))
-    itlP95: >-
+    itl: >-
       histogram_quantile({{.Quantile}}, sum by (le) (rate(sglang:inter_token_latency_seconds_bucket{namespace="{{.Namespace}}",pod=~"{{.Pods}}"}[{{.Window}}])))
-    ttftP50: &sglangTTFT >-
+    ttft: >-
       histogram_quantile({{.Quantile}}, sum by (le) (rate(sglang:time_to_first_token_seconds_bucket{namespace="{{.Namespace}}",pod=~"{{.Pods}}"}[{{.Window}}])))
-    ttftP99: *sglangTTFT
+
+# Checks that steps of an InferenceCanary can name. Health is required: it also runs
+# between two pod replacements. spec.analysis.checks changes criteria by their name,
+# or adds some. A criterion has:
+#   signal              name in the metrics profile
+#   quantile            if the query of the signal uses {{.Quantile}}
+#   maxIncreasePercent  relative to stable, for latencies, or instead
+#   maxIncreasePoints   percentage points, for rates
+#   cacheSensitive      waits for a warm cache, and a low hit rate excuses a failure
+#   minRequests         per version; with fewer, the criterion is skipped
+analysisPresets:
+  Health:
+    criteria:
+      errorRate: {signal: errorRate, maxIncreasePoints: 5}
+      itlP95: {signal: itl, quantile: 0.95, maxIncreasePercent: 20}
+  Latency:
+    include: Health
+    warmUp: {timeout: 15m, minHitRatePercent: 80}
+    criteria:
+      ttftP50: {signal: ttft, quantile: 0.5, maxIncreasePercent: 20, cacheSensitive: true}
+      # With fewer requests, p99 is close to the maximum, which one slow request decides.
+      ttftP99: {signal: ttft, quantile: 0.99, maxIncreasePercent: 100, cacheSensitive: true, minRequests: 200}
 
 # REQUIRED. Names of the Endpoint Picker ConfigMaps the controller may edit:
 # every spec.epp.configMap.name in the release namespace.

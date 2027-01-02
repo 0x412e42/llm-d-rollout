@@ -17,6 +17,6 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- with .Values.image.registry }}{{ . }}/{{ end }}{{ .Values.image.repository }}:{{ .Values.image.tag }}
 {{- end -}}
 
-{{- define "llm-d-rollout.metricsProfiles" -}}
-{{- printf "%s-metrics-profiles" (include "llm-d-rollout.name" .) -}}
+{{- define "llm-d-rollout.analysis" -}}
+{{- printf "%s-analysis" (include "llm-d-rollout.name" .) -}}
 {{- end -}}

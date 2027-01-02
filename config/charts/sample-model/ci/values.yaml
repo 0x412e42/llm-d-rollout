@@ -5,7 +5,7 @@ image:
 sourceCommit: 0a1b2c3
 revisionSalt: again
 classLabel: {key: track, pending: pending}
-analysis: {minRequests: 50}
+analysis: {minRequests: 50, checks: {Latency: {ttftP50: {maxIncreasePercent: 30}}}}
 replacement: {maxSurge: 0}
 stableDisruption: {timeout: 30m}
 promotion: {keepHistory: 2}

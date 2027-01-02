@@ -90,6 +90,19 @@ func TestReplacementContinuesWithoutAWarmCache(t *testing.T) {
 	r.until(promoted)
 }
 
+func TestLowHitRateAfterAReplacementIsBoundedByItsWarmUpTimeout(t *testing.T) {
+	r := newReplacementRun(t, 1, 50)
+	r.spec.Checks["Health"] = r.spec.Checks["Latency"]
+	r.until(r.canaryPods(1, ReplacementWarmingUp))
+	r.pool.canaryHitRate, r.pool.canaryTTFT = warmHitRate/2, 0.5
+	r.until(func(s State) bool { return !s.BelowStableSince.IsZero() })
+	heldSince := r.pool.now
+	r.until(inPhase(PhaseRollingBack))
+	if held := r.pool.now.Sub(heldSince); held < r.spec.Replacement.WarmUpTimeout || r.state.RollbackCause != CauseWarmUpTimeout {
+		t.Errorf("rolled back after %s with cause %s, want %s and %s", held, r.state.RollbackCause, r.spec.Replacement.WarmUpTimeout, CauseWarmUpTimeout)
+	}
+}
+
 func TestReplacementCheckSurvivesARouterRestart(t *testing.T) {
 	for _, stage := range []ReplacementStage{ReplacementWarmingUp, ReplacementChecking} {
 		t.Run(string(stage), func(t *testing.T) {

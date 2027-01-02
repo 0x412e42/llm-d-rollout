@@ -20,7 +20,7 @@ func TestDeploymentsOfARolloutAreProtected(t *testing.T) {
 	p.Create(newDeployment("3", 0))
 	c := startController(t, p)
 	canary := newCanary()
-	canary.Spec.Steps[2].Analyze.Count = 1000
+	canary.Spec.Steps[1].Analyze.Count = 1000
 	p.Create(canary)
 	p.WaitForPhase(20*time.Second, "Stable")
 

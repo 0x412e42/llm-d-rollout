@@ -112,7 +112,7 @@ func TestPromotionSurvivesRestarts(t *testing.T) {
 	kube := newClient(t, promotingCanary(), deployment("1", 0), deployment("2", 1), pod("2", "canary"),
 		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "epp"}, Data: map[string]string{"config": eppConfig}})
 	for range 6 {
-		reconciler := newReconciler(kube)
+		reconciler := newReconciler(t, kube)
 		if _, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: key}); err != nil {
 			t.Fatal(err)
 		}
@@ -134,7 +134,7 @@ func TestMismatchedVersionLabelDegrades(t *testing.T) {
 	canary := promotingCanary()
 	canary.Spec.VersionLabel = "other"
 	kube := newClient(t, canary, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "epp"}, Data: map[string]string{"config": eppConfig}})
-	if _, err := newReconciler(kube).Reconcile(context.Background(), ctrl.Request{NamespacedName: key}); err == nil {
+	if _, err := newReconciler(t, kube).Reconcile(context.Background(), ctrl.Request{NamespacedName: key}); err == nil {
 		t.Error("Reconcile() succeeded")
 	}
 	status := get(t, kube, key.Name, &v1alpha1.InferenceCanary{}).Status
@@ -295,10 +295,11 @@ func newClient(t *testing.T, objects ...client.Object) client.Client {
 		WithStatusSubresource(&v1alpha1.InferenceCanary{}).Build()
 }
 
-func newReconciler(kube client.Client) *Reconciler {
+func newReconciler(t *testing.T, kube client.Client) *Reconciler {
+	t.Helper()
 	return &Reconciler{
 		Client: kube, Uncached: kube, Recorder: events.NewFakeRecorder(100), Now: time.Now,
-		Prometheus: prom.Client{API: routerMetrics{}, Now: time.Now}, Profiles: prom.Profiles{"engine": {}},
+		Prometheus: prom.Client{API: routerMetrics{}, Now: time.Now}, Profiles: parseTestProfiles(t), Presets: parseTestPresets(t),
 	}
 }
 

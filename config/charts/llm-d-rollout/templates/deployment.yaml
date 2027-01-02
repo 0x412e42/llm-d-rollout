@@ -18,8 +18,8 @@ spec:
         {{- toYaml . | nindent 8 }}
         {{- end }}
       annotations:
-        # The controller reads the profiles only when it starts.
-        checksum/metrics-profiles: {{ toYaml .Values.metricsProfiles | sha256sum }}
+        # The controller reads the profiles and presets only when it starts.
+        checksum/analysis: {{ list .Values.metricsProfiles .Values.analysisPresets | toYaml | sha256sum }}
         {{- with .Values.podAnnotations }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
@@ -40,6 +40,7 @@ spec:
           args:
             - --prometheus-url={{ .Values.prometheusURL }}
             - --metrics-profiles=/etc/llm-d-rollout/metrics-profiles.yaml
+            - --analysis-presets=/etc/llm-d-rollout/analysis-presets.yaml
           env:
             - name: POD_NAMESPACE
               valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
@@ -57,10 +58,10 @@ spec:
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
           volumeMounts:
-            - {name: metrics-profiles, mountPath: /etc/llm-d-rollout, readOnly: true}
+            - {name: analysis, mountPath: /etc/llm-d-rollout, readOnly: true}
       volumes:
-        - name: metrics-profiles
-          configMap: {name: {{ include "llm-d-rollout.metricsProfiles" . }}}
+        - name: analysis
+          configMap: {name: {{ include "llm-d-rollout.analysis" . }}}
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

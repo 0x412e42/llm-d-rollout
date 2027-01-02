@@ -145,46 +145,44 @@ type DeploymentReference struct {
 }
 
 // Step is one action. Steps run in order.
-// +kubebuilder:validation:XValidation:rule="[has(self.setWeight), has(self.waitFor), has(self.analyze)].exists_one(s, s)",message="exactly one of setWeight, waitFor, analyze is required"
+// +kubebuilder:validation:XValidation:rule="[has(self.setWeight), has(self.pause), has(self.analyze)].exists_one(s, s)",message="exactly one of setWeight, pause, analyze is required"
 type Step struct {
 	// SetWeight is the canary's percent of traffic. From one pod's share upwards,
 	// the canary gets that percent of stableReplicas, rounded up, and the share its
 	// pods have. Below, one canary pod gets exactly this percent.
 	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:validation:Maximum=100
-	SetWeight *int32   `json:"setWeight,omitempty"`
-	WaitFor   *WaitFor `json:"waitFor,omitempty"`
-	Analyze   *Analyze `json:"analyze,omitempty"`
-}
-
-type WaitFor struct {
-	// Check Warm waits until the canary's cache hit rate plateaus.
-	// +kubebuilder:validation:Enum=Warm
-	// +kubebuilder:default=Warm
-	Check string `json:"check,omitempty"`
-	// +kubebuilder:default="15s"
-	// +optional
-	Interval metav1.Duration `json:"interval,omitzero"`
-	// MinHitRatePercent is the cache hit rate the canary must reach, relative to
-	// stable. Until then the rollout holds its share. 0 accepts any plateau.
-	// +kubebuilder:default=80
-	// +kubebuilder:validation:Minimum=0
-	// +kubebuilder:validation:Maximum=100
-	MinHitRatePercent *int32 `json:"minHitRatePercent,omitempty"`
-	// Timeout rolls back when the check has not become true. It also bounds how
-	// long a later analyze may hold because of a low hit rate.
-	Timeout metav1.Duration `json:"timeout"`
+	SetWeight *int32 `json:"setWeight,omitempty"`
+	// Pause waits this long, for example 10m.
+	Pause   *metav1.Duration `json:"pause,omitempty"`
+	Analyze *Analyze         `json:"analyze,omitempty"`
 }
 
 type Analyze struct {
-	// Check Health compares ITL, errors, and overflow, and fails if the canary
-	// gets no requests. Check Latency adds TTFT and needs a waitFor after the last
-	// setWeight. A slow TTFT does not count while the canary's hit rate is more
-	// than analysis.maxHitRateGapPoints below stable.
-	// +kubebuilder:validation:Enum=Health;Latency
+	// Check names a preset of the controller chart or a check in analysis.checks.
+	// Overflow, and a canary that gets no requests, fail every check.
 	// +kubebuilder:default=Health
-	Check    string `json:"check,omitempty"`
+	// +kubebuilder:validation:MinLength=1
+	Check string `json:"check,omitempty"`
+	// WarmUp bounds the wait for a warm canary cache before the first sample. It
+	// has no effect if no criterion of the check is cache-sensitive.
+	// +optional
+	WarmUp   WarmUp `json:"warmUp,omitzero"`
 	Sampling `json:",inline"`
+}
+
+// WarmUp fields that are not set come from the preset of the check.
+type WarmUp struct {
+	// Timeout rolls back when the canary's cache hit rate has not reached a plateau
+	// that is high enough. It also bounds how long the samples may be held because
+	// of a low hit rate.
+	// +optional
+	Timeout metav1.Duration `json:"timeout,omitzero"`
+	// MinHitRatePercent is the cache hit rate the canary must reach, relative to
+	// stable. 0 accepts any plateau.
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=100
+	MinHitRatePercent *int32 `json:"minHitRatePercent,omitempty"`
 }
 
 type Sampling struct {
@@ -214,7 +212,6 @@ type Metrics struct {
 	Profile string `json:"profile,omitempty"`
 }
 
-// Analysis limits are relative to the stable version.
 type Analysis struct {
 	// Window is the range of each metric sample.
 	// +kubebuilder:default="1m"
@@ -224,30 +221,17 @@ type Analysis struct {
 	// +kubebuilder:default=20
 	// +kubebuilder:validation:Minimum=1
 	MinRequests int32 `json:"minRequests,omitempty"`
-	// +kubebuilder:default=20
-	// +kubebuilder:validation:Minimum=0
-	MaxITLIncreasePercent *int32 `json:"maxITLIncreasePercent,omitempty"`
-	// MaxTTFTIncreasePercent compares the p50 of both versions.
-	// +kubebuilder:default=20
-	// +kubebuilder:validation:Minimum=0
-	MaxTTFTIncreasePercent *int32 `json:"maxTTFTIncreasePercent,omitempty"`
-	// MaxTTFTP99IncreasePercent compares the p99 of both versions. It is a
-	// guardrail for the tail, and not checked if either version has fewer than
-	// 200 requests in the window.
-	// +kubebuilder:default=100
-	// +kubebuilder:validation:Minimum=0
-	MaxTTFTP99IncreasePercent *int32 `json:"maxTTFTP99IncreasePercent,omitempty"`
-	// MaxErrorRateIncreasePercent is in percentage points.
-	// +kubebuilder:default=5
-	// +kubebuilder:validation:Minimum=0
-	MaxErrorRateIncreasePercent *int32 `json:"maxErrorRateIncreasePercent,omitempty"`
+	// Checks changes or adds criteria of the presets in the controller chart, and
+	// declares further checks. Changes of a preset also apply to the presets that
+	// include it, and those of Health to replacement.healthCheck.
+	Checks map[string]Check `json:"checks,omitempty"`
 	// MaxOverflowPercent bounds canary requests sent away because it was full.
 	// +kubebuilder:default=5
 	// +kubebuilder:validation:Minimum=0
 	MaxOverflowPercent *int32 `json:"maxOverflowPercent,omitempty"`
 	// MaxHitRateGapPoints is how far, in percentage points, the canary's cache
-	// hit rate may be below stable for a slow TTFT to fail a sample. Beyond that,
-	// cache misses can explain it, and the sample is inconclusive.
+	// hit rate may be below stable for a cache-sensitive criterion to fail a sample.
+	// Beyond that, cache misses can explain it, and the sample is inconclusive.
 	// +kubebuilder:default=3
 	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:validation:Maximum=100
@@ -257,6 +241,39 @@ type Analysis struct {
 	// +kubebuilder:default=5
 	// +kubebuilder:validation:Minimum=0
 	WarmUpTolerancePercent *int32 `json:"warmUpTolerancePercent,omitempty"`
+}
+
+// Check maps the name of each criterion to it.
+type Check map[string]Criterion
+
+// Criterion bounds how much worse a signal may be on the canary than on stable. In
+// a criterion of a preset, fields that are not set keep their value.
+type Criterion struct {
+	// Signal is a signal of the metrics profile.
+	// +kubebuilder:validation:MinLength=1
+	Signal string `json:"signal,omitempty"`
+	// Quantile is required if the query of the signal uses {{.Quantile}}, and not
+	// allowed otherwise.
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:ExclusiveMinimum=true
+	// +kubebuilder:validation:Maximum=1
+	// +kubebuilder:validation:ExclusiveMaximum=true
+	Quantile *float64 `json:"quantile,omitempty"`
+	// MaxIncreasePercent is relative to stable. Exactly one of maxIncreasePercent
+	// and maxIncreasePoints is required.
+	// +kubebuilder:validation:Minimum=0
+	MaxIncreasePercent *int32 `json:"maxIncreasePercent,omitempty"`
+	// MaxIncreasePoints is in percentage points, for signals that are a rate from 0
+	// to 1. A margin for noise is added.
+	// +kubebuilder:validation:Minimum=0
+	MaxIncreasePoints *int32 `json:"maxIncreasePoints,omitempty"`
+	// CacheSensitive criteria make analyze wait for a warm canary cache first, and do
+	// not fail a sample while the canary's hit rate is more than
+	// analysis.maxHitRateGapPoints below stable.
+	CacheSensitive *bool `json:"cacheSensitive,omitempty"`
+	// MinRequests is needed per version and window, or the criterion is skipped.
+	// +kubebuilder:validation:Minimum=0
+	MinRequests *int32 `json:"minRequests,omitempty"`
 }
 
 // Replacement covers replacing stable pods by canary pods, one at a time.
@@ -273,7 +290,7 @@ type Replacement struct {
 	// +kubebuilder:default="10m"
 	// +optional
 	WarmUpTimeout metav1.Duration `json:"warmUpTimeout,omitzero"`
-	// HealthCheck runs check Health between two replacements.
+	// HealthCheck samples the check Health between two replacements.
 	// +kubebuilder:default={interval: "15s", count: 3}
 	// +optional
 	HealthCheck Sampling `json:"healthCheck,omitzero"`
@@ -345,7 +362,7 @@ type InferenceCanaryStatus struct {
 	UnlabeledPods int32 `json:"unlabeledPods"`
 
 	// HitRateGates is Off if the metrics profile has no hit rate. Then nothing
-	// waits for a warm cache, and a slow TTFT always fails a sample.
+	// waits for a warm cache, and cache-sensitive criteria always fail a sample.
 	HitRateGates string `json:"hitRateGates,omitempty"`
 
 	StepStartedAt       *metav1.Time `json:"stepStartedAt,omitempty"`

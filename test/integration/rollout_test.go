@@ -25,8 +25,7 @@ func newCanary() *v1alpha1.InferenceCanary {
 			StableReplicas: 2,
 			Steps: []v1alpha1.Step{
 				{SetWeight: new(int32(20))},
-				{WaitFor: &v1alpha1.WaitFor{Interval: seconds(1), Timeout: seconds(60)}},
-				{Analyze: &v1alpha1.Analyze{Check: "Latency", Sampling: v1alpha1.Sampling{Interval: seconds(1), Count: 3}}},
+				{Analyze: &v1alpha1.Analyze{Check: "Latency", WarmUp: v1alpha1.WarmUp{Timeout: seconds(60)}, Sampling: v1alpha1.Sampling{Interval: seconds(1), Count: 3}}},
 			},
 			Analysis:    v1alpha1.Analysis{Window: seconds(1)},
 			Replacement: v1alpha1.Replacement{HealthCheck: v1alpha1.Sampling{Interval: seconds(1), Count: 3}},
@@ -86,7 +85,7 @@ func TestRolloutWaitsForEverySignal(t *testing.T) {
 
 	p.WaitForStatus(20*time.Second, func(s v1alpha1.InferenceCanaryStatus) bool {
 		ready := meta.FindStatusCondition(s.Conditions, "MetricsReady")
-		return ready != nil && ready.Status == metav1.ConditionFalse && strings.Contains(ready.Message, "ttftP50")
+		return ready != nil && ready.Status == metav1.ConditionFalse && strings.Contains(ready.Message, "ttft p50")
 	})
 	if phase := p.Status().Phase; phase != "Stable" {
 		t.Errorf("phase = %s, want Stable", phase)
@@ -99,12 +98,31 @@ func TestRolloutWaitsForEverySignal(t *testing.T) {
 	})
 }
 
+func TestCriteriaOfTheResourceAreApplied(t *testing.T) {
+	t.Parallel()
+	p := newPool(t, "criteria")
+	p.setCanaryITL(0.05)
+	startController(t, p)
+	canary := newCanary()
+	canary.Spec.Analysis.Checks = map[string]v1alpha1.Check{"Health": {"itlP95": {Signal: "typo"}}}
+	p.Create(canary)
+	p.WaitForStatus(20*time.Second, func(s v1alpha1.InferenceCanaryStatus) bool {
+		return meta.IsStatusConditionTrue(s.Conditions, "Degraded") && strings.Contains(s.Message, "has no signal typo")
+	})
+	p.UpdateSpec(func(s *v1alpha1.InferenceCanarySpec) {
+		s.Analysis.Checks = map[string]v1alpha1.Check{"Health": {"itlP95": {Quantile: new(0.9), MaxIncreasePercent: new(int32(500))}}}
+	})
+	p.WaitForPhase(20*time.Second, "Stable")
+	p.StartRollout("v2")
+	waitForPromotion(p)
+}
+
 func TestReplacedStablePodHoldsTheRollout(t *testing.T) {
 	t.Parallel()
 	p := newPool(t, "disruption")
 	startController(t, p)
 	canary := newCanary()
-	canary.Spec.Steps[2].Analyze.Count = 5
+	canary.Spec.Steps[1].Analyze.Count = 5
 	startRollout(p, canary)
 
 	p.WaitForPhase(20*time.Second, "Progressing")

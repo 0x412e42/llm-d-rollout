@@ -3,6 +3,7 @@ package rollout
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -25,10 +26,13 @@ func (t *tick) progress(ctx context.Context) error {
 	switch {
 	case step.SetWeight != nil:
 		return t.setWeight(ctx, *step.SetWeight)
+	case step.Pause != nil:
+		t.waitOut(*step.Pause)
+		return nil
 	case !t.state.RouterRestartedAt.IsZero():
 		return t.waitForWarmRouter(ctx)
-	case step.WarmUp != nil:
-		return t.warmUp(ctx, *step.WarmUp)
+	case t.state.WarmedAt.IsZero() && t.spec.Checks[step.Analyze.Check].cacheSensitive():
+		return t.warmUp(ctx, *step.Analyze)
 	default:
 		passed, err := t.analyze(ctx, *step.Analyze)
 		if passed {
@@ -68,21 +72,32 @@ func (t *tick) setWeight(ctx context.Context, percent int) error {
 	return nil
 }
 
-func (t *tick) warmUp(ctx context.Context, step WarmUp) error {
+func (t *tick) waitOut(pause time.Duration) {
+	end := t.state.StepStartedAt.Add(pause)
+	if t.now.Before(end) {
+		t.waitUntil(end, fmt.Sprintf("the pause of %s to end", pause))
+		return
+	}
+	t.enterStep(t.state.Step + 1)
+	t.decide("PauseEnded", fmt.Sprintf("the pause of %s is over", pause))
+}
+
+func (t *tick) warmUp(ctx context.Context, step Analyze) error {
+	timeout, minPercent := step.WarmUp.Timeout, *step.WarmUp.MinHitRatePercent
 	if !t.spec.Profile.HitRate {
 		t.finishWarmUp()
 		t.skipWarmCache()
 		return nil
 	}
-	deadline := t.state.StepStartedAt.Add(step.Timeout)
+	deadline := t.state.StepStartedAt.Add(timeout)
 	if !t.now.Before(deadline) {
-		t.endWarmUpAtTimeout(step.Timeout, t.warmUpTarget(step))
+		t.endWarmUpAtTimeout(timeout, t.warmUpTarget(minPercent))
 		return nil
 	}
 	// Earlier windows would include the plateau of the previous share.
 	next := t.nextSample(t.state.AckedAt.Add(t.spec.plateauTime()), step.Interval)
 	if t.now.Before(next) {
-		t.waitUntil(earlier(next, deadline), t.warmUpTarget(step))
+		t.waitUntil(earlier(next, deadline), t.warmUpTarget(minPercent))
 		return nil
 	}
 	canary := t.snapshot.Deployments[t.state.Canary.Deployment]
@@ -94,13 +109,13 @@ func (t *tick) warmUp(ctx context.Context, step WarmUp) error {
 	if err != nil {
 		return err
 	}
-	required := requiredHitRate(stableHitRate, step.MinHitRatePercent)
+	required := requiredHitRate(stableHitRate, minPercent)
 	t.state.LastSampleAt = t.now
 	if settled && hitRate < required {
 		t.holdBelowStable(hitRate, required)
 	}
 	if !settled || hitRate < required {
-		t.waitUntil(earlier(t.now.Add(step.Interval), deadline), t.warmUpTarget(step))
+		t.waitUntil(earlier(t.now.Add(step.Interval), deadline), t.warmUpTarget(minPercent))
 		return nil
 	}
 	t.finishWarmUp()
@@ -110,7 +125,7 @@ func (t *tick) warmUp(ctx context.Context, step WarmUp) error {
 
 func (t *tick) finishWarmUp() {
 	t.state.WarmedAt = t.now
-	t.enterStep(t.state.Step + 1)
+	t.restartStep()
 }
 
 func (t *tick) decideWarm(reason, message string) {
@@ -138,11 +153,11 @@ func (t *tick) endWarmUpAtTimeout(timeout time.Duration, target string) {
 	t.rollBack(CauseWarmUpTimeout, fmt.Sprintf("waited %s for %s", timeout, target))
 }
 
-func (t *tick) warmUpTarget(step WarmUp) string {
+func (t *tick) warmUpTarget(minPercent int) string {
 	if t.state.BelowStableSince.IsZero() {
 		return "the canary cache to warm up"
 	}
-	return fmt.Sprintf("the canary hit rate to reach %d%% of stable", step.MinHitRatePercent)
+	return fmt.Sprintf("the canary hit rate to reach %d%% of stable", minPercent)
 }
 
 func (t *tick) settledHitRate(ctx context.Context, subject Subject) (hitRate float64, settled bool, err error) {
@@ -167,13 +182,7 @@ func (t *tick) analyze(ctx context.Context, step Analyze) (passed bool, err erro
 		t.rollBack(CauseInsufficientData, fmt.Sprintf("waited %s for %d analysis samples, got %d", step.Timeout, step.Count, t.state.Samples))
 		return false, nil
 	}
-	comparableSince := t.state.AckedAt
-	if step.Check == CheckLatency {
-		comparableSince = t.state.WarmedAt
-	}
-	if t.state.StableSince.After(comparableSince) {
-		comparableSince = t.state.StableSince
-	}
+	comparableSince := latest(t.state.AckedAt, t.state.WarmedAt, t.state.StableSince)
 	next := t.nextSample(comparableSince.Add(t.spec.Window), step.Interval)
 	if t.now.Before(next) {
 		target := fmt.Sprintf("analysis sample %d of %d", t.state.Samples+1, step.Count)
@@ -183,9 +192,10 @@ func (t *tick) analyze(ctx context.Context, step Analyze) (passed bool, err erro
 		t.waitUntil(earlier(next, deadline), target)
 		return false, nil
 	}
+	check := t.spec.Checks[step.Check]
 	stable := t.snapshot.Deployments[t.state.Stable.Deployment]
 	canary := t.snapshot.Deployments[t.state.Canary.Deployment]
-	comparison, err := t.Metrics.Compare(ctx, stable.subject(), canary.subject(), t.spec.Window)
+	comparison, err := t.Metrics.Compare(ctx, stable.subject(), canary.subject(), check.signals(), t.spec.Window)
 	if err != nil {
 		return false, fmt.Errorf("compare versions: %w", err)
 	}
@@ -193,7 +203,7 @@ func (t *tick) analyze(ctx context.Context, step Analyze) (passed bool, err erro
 	t.recordShare(comparison)
 	t.waitUntil(t.now.Add(step.Interval), "the next analysis sample")
 
-	result, detail := evaluate(step.Check, t.spec, t.state.layout().share(), comparison)
+	result, detail := evaluate(check, t.spec, t.state.layout().share(), comparison)
 	if result == verdictLowHitRate {
 		t.holdLowHitRate(step, comparison)
 		return false, nil
@@ -227,8 +237,7 @@ func (t *tick) analyze(ctx context.Context, step Analyze) (passed bool, err erro
 func (t *tick) holdLowHitRate(step Analyze, comparison Comparison) {
 	t.state.Inconclusive++
 	t.holdBelowStable(*comparison.Canary.HitRate, t.spec.Limits.comparableHitRate(*comparison.Stable.HitRate))
-	timeout := t.spec.warmUpBefore(t.state.Step).Timeout
-	if t.now.Sub(t.state.BelowStableSince) >= timeout {
+	if timeout := step.WarmUp.Timeout; t.now.Sub(t.state.BelowStableSince) >= timeout {
 		t.endWarmUpAtTimeout(timeout, t.hitRateGapTarget())
 		return
 	}
@@ -273,6 +282,10 @@ func (t *tick) nextSample(earliest time.Time, interval time.Duration) time.Time 
 		return earliest
 	}
 	return next
+}
+
+func latest(times ...time.Time) time.Time {
+	return slices.MaxFunc(times, time.Time.Compare)
 }
 
 func earlier(a, b time.Time) time.Time {

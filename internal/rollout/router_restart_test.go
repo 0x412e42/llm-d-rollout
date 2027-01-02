@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"slices"
 	"testing"
-	"time"
 )
 
 func TestRouterRestartRepeatsTheCheckOnceHitRatesSettle(t *testing.T) {
@@ -22,7 +21,7 @@ func TestRouterRestartRepeatsTheCheckOnceHitRatesSettle(t *testing.T) {
 	for name, restart := range tests {
 		t.Run(name, func(t *testing.T) {
 			r := &run{pool: newPool(t), spec: testSpec()}
-			r.until(func(s State) bool { return s.Step == 3 && s.Samples == 1 })
+			r.until(func(s State) bool { return s.Step == 2 && s.Samples == 1 })
 			restartedAt := r.pool.now
 			restart(r.pool)
 			r.until(func(s State) bool { return !s.RouterRestartedAt.IsZero() })
@@ -37,8 +36,8 @@ func TestRouterRestartRepeatsTheCheckOnceHitRatesSettle(t *testing.T) {
 			if held := warmAt.Sub(restartedAt); held < warmUpTime {
 				t.Errorf("held for %s, but the hit rates settle after %s", held, warmUpTime)
 			}
-			if r.state.Step != 3 || r.state.Samples != 0 || !r.state.RouterRestartedAt.IsZero() {
-				t.Errorf("state after the hold = %+v, want step 3 without samples", r.state)
+			if r.state.Step != 2 || r.state.Samples != 0 || !r.state.RouterRestartedAt.IsZero() {
+				t.Errorf("state after the hold = %+v, want step 2 without samples", r.state)
 			}
 			r.until(func(s State) bool { return s.Samples == 1 })
 			if sampled := r.state.LastSampleAt.Sub(warmAt); sampled < r.spec.Window {
@@ -54,7 +53,7 @@ func TestRouterRestartRepeatsTheCheckOnceHitRatesSettle(t *testing.T) {
 
 func TestAnotherRouterRestartStartsTheHoldAgain(t *testing.T) {
 	r := &run{pool: newPool(t), spec: testSpec()}
-	r.until(func(s State) bool { return s.Step == 3 })
+	r.until(sampling(2))
 	r.pool.restartRouter()
 	r.until(func(s State) bool { return !s.RouterRestartedAt.IsZero() })
 	r.pool.now = r.pool.now.Add(warmUpTime)
@@ -85,23 +84,9 @@ func TestRouterRestartIsHandledInEveryStep(t *testing.T) {
 	}
 }
 
-func TestRouterRestartWithoutStableTraffic(t *testing.T) {
-	r := &run{pool: newPool(t), spec: testSpec()}
-	r.spec.Steps = []Step{
-		{SetWeight: new(100)},
-		{WarmUp: &WarmUp{Interval: 15 * time.Second, Timeout: 15 * time.Minute, MinHitRatePercent: 80}},
-	}
-	r.until(func(s State) bool { return s.Step == 1 })
-	r.pool.restartRouter()
-	r.until(func(s State) bool { return promoted(s) || s.Phase == PhaseRolledBack })
-	if !promoted(r.state) {
-		t.Errorf("phase = %s, reason %q, want promoted", r.state.Phase, r.state.Reason)
-	}
-}
-
 func TestUnreadyRouterPodsAreNoRestart(t *testing.T) {
 	r := &run{pool: newPool(t), spec: testSpec()}
-	r.until(func(s State) bool { return s.Step == 3 })
+	r.until(sampling(2))
 	r.pool.router = append(r.pool.router, Pod{Instance: Instance{Name: "standby", UID: "standby"}})
 	r.pool.router[0].Ready = false
 	r.tick()
@@ -114,7 +99,7 @@ func TestUnreadyRouterPodsAreNoRestart(t *testing.T) {
 
 func TestHitRatesThatNeverSettleAfterARouterRestartRollBack(t *testing.T) {
 	r := &run{pool: newPool(t), spec: testSpec()}
-	r.until(func(s State) bool { return s.Step == 3 })
+	r.until(sampling(2))
 	r.pool.requests = 1
 	r.pool.restartRouter()
 	restartedAt := r.pool.now
@@ -128,7 +113,7 @@ func TestHitRatesThatNeverSettleAfterARouterRestartRollBack(t *testing.T) {
 
 func TestPauseStopsTheRouterTimeout(t *testing.T) {
 	r := &run{pool: newPool(t), spec: testSpec()}
-	r.until(func(s State) bool { return s.Step == 3 })
+	r.until(sampling(2))
 	r.pool.restartRouter()
 	r.until(func(s State) bool { return !s.RouterRestartedAt.IsZero() })
 	r.spec.Paused = true

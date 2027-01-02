@@ -19,10 +19,8 @@ import (
 
 // Steps of testdata/canary.yaml.
 const (
-	firstWarmUp       = 2
-	firstLatencyCheck = 3
-	lastWarmUp        = 5
-	lastLatencyCheck  = 6
+	firstLatencyCheck = 2
+	lastLatencyCheck  = 4
 )
 
 var chats = workload{replicas: 2, canaryCache: ampleCache, turns: 5, tenantPrefix: evenTenants}
@@ -41,13 +39,13 @@ func TestRollouts(t *testing.T) {
 	t.Run("canary_that_degrades_between_replacements_is_rolled_back", testRollbackMidReplacement)
 	t.Run("rollback_without_a_rejection_keeps_the_capacity", testGradualRollback)
 	t.Run("slow_canary_is_rolled_back", func(t *testing.T) {
-		testRollback(t, "slow", `{"latencies":{"inter-token-latency":"15ms"}}`, "ITL")
+		testRollback(t, "slow", `{"latencies":{"inter-token-latency":"15ms"}}`, "itlP95")
 	})
 	t.Run("canary_with_a_slow_first_token_is_rolled_back", func(t *testing.T) {
-		testRollback(t, "slow-first-token", `{"latencies":{"prefill-overhead":"100ms"}}`, "TTFT")
+		testRollback(t, "slow-first-token", `{"latencies":{"prefill-overhead":"100ms"}}`, "ttft")
 	})
 	t.Run("failing_canary_is_rolled_back", func(t *testing.T) {
-		testRollback(t, "errors", `{"failure-injection-rate":40,"failure-types":["server_error"]}`, "error rate")
+		testRollback(t, "errors", `{"failure-injection-rate":40,"failure-types":["server_error"]}`, "errorRate")
 	})
 	t.Run("replaced_stable_pod_holds_the_rollout_until_warm", func(t *testing.T) {
 		// By then the other stable pod has all tenants cached and keeps them.
@@ -165,7 +163,7 @@ func testRetryAfterWarmUpTimeout(t *testing.T) {
 		s.Analysis.WarmUpTolerancePercent = new(int32(10))
 		// At 20% one pod could cache the documents of all its tenants.
 		s.Steps[0].SetWeight = new(int32(50))
-		s.Steps[2].WaitFor.Timeout = metav1.Duration{Duration: 3 * time.Minute}
+		s.Steps[firstLatencyCheck].Analyze.WarmUp.Timeout = metav1.Duration{Duration: 3 * time.Minute}
 	})
 	p.StartRollout("sim-v2")
 	p.WaitForStatus(6*time.Minute, func(s v1alpha1.InferenceCanaryStatus) bool { return s.BelowStableSince != nil })
@@ -191,15 +189,22 @@ func reached(step int32) func(v1alpha1.InferenceCanaryStatus) bool {
 	return func(s v1alpha1.InferenceCanaryStatus) bool { return s.CurrentStep >= step }
 }
 
+// warmedUp also holds after the step: another share resets the warm-up.
+func warmedUp(step int32) func(v1alpha1.InferenceCanaryStatus) bool {
+	return func(s v1alpha1.InferenceCanaryStatus) bool {
+		return s.CurrentStep > step || s.CurrentStep == step && s.WarmedAt != nil
+	}
+}
+
 func testRouterRestarts(t *testing.T) {
 	t.Parallel()
 	p := newPool(t, "router-restarts", chats)
 	router := client.MatchingLabels{"llm-d-router-standalone": "router-epp"}
 	p.StartRollout("sim-v2")
-	p.WaitForStatus(10*time.Minute, reached(firstLatencyCheck))
+	p.WaitForStatus(10*time.Minute, warmedUp(firstLatencyCheck))
 	p.deletePod(p.anyPod(router), client.GracePeriodSeconds(0))
 	p.waitForRouterHold()
-	p.WaitForStatus(10*time.Minute, reached(lastLatencyCheck))
+	p.WaitForStatus(10*time.Minute, warmedUp(lastLatencyCheck))
 	p.crashContainer(p.anyPod(router), "epp")
 	p.waitForRouterHold()
 	p.WaitForStatus(10*time.Minute, promoted)
@@ -224,7 +229,7 @@ func testTrafficGap(t *testing.T, namespace string, activeSessions int32) {
 	t.Parallel()
 	p := newPool(t, namespace, chats)
 	p.StartRollout("sim-v2")
-	p.WaitForStatus(10*time.Minute, reached(firstLatencyCheck))
+	p.WaitForStatus(10*time.Minute, warmedUp(firstLatencyCheck))
 	p.load.active.Store(activeSessions)
 	p.WaitForStatus(5*time.Minute, func(s v1alpha1.InferenceCanaryStatus) bool {
 		return strings.Contains(s.Message, "needs 20 requests per version")
@@ -250,7 +255,7 @@ func testAnalysisTimeout(t *testing.T) {
 		s.Steps[firstLatencyCheck].Analyze.Timeout = metav1.Duration{Duration: 2 * time.Minute}
 	})
 	p.StartRollout("sim-v2")
-	p.WaitForStatus(10*time.Minute, reached(firstLatencyCheck))
+	p.WaitForStatus(10*time.Minute, warmedUp(firstLatencyCheck))
 	p.load.active.Store(0)
 	p.WaitForPhase(5*time.Minute, "RolledBack")
 	if status := p.Status(); status.RollbackCause != "InsufficientData" || status.Rejected != nil {
@@ -275,13 +280,13 @@ func outgrowCanaryCache(t *testing.T, namespace string, warmUpTimeout time.Durat
 	p.UpdateSpec(func(s *v1alpha1.InferenceCanarySpec) {
 		// Random documents make the hit rate of a full cache noisy.
 		s.Analysis.WarmUpTolerancePercent = new(int32(10))
-		s.Steps[firstWarmUp].WaitFor.Timeout = metav1.Duration{Duration: warmUpTimeout}
+		s.Steps[firstLatencyCheck].Analyze.WarmUp.Timeout = metav1.Duration{Duration: warmUpTimeout}
 		// Samples pass until stable has cached the new documents, because TTFT is
 		// as slow there. The check must not finish before that.
 		s.Steps[firstLatencyCheck].Analyze.Count = 15
 	})
 	p.StartRollout("sim-v2")
-	p.WaitForStatus(10*time.Minute, reached(firstLatencyCheck))
+	p.WaitForStatus(10*time.Minute, warmedUp(firstLatencyCheck))
 	p.load.documents.Store(5)
 	return p
 }
@@ -319,7 +324,7 @@ func testUnacknowledgedRollback(t *testing.T) {
 	t.Parallel()
 	p := newPool(t, "router-stuck", chats)
 	p.StartRollout("sim-v2")
-	p.WaitForStatus(5*time.Minute, reached(firstWarmUp))
+	p.WaitForStatus(5*time.Minute, reached(firstLatencyCheck))
 	p.blockRouterReloads()
 	p.UpdateSpec(func(s *v1alpha1.InferenceCanarySpec) { s.Abort = true })
 	p.WaitForPhase(5*time.Minute, "RolledBack")
@@ -339,7 +344,7 @@ func testStableDisruption(t *testing.T, namespace string, w workload, disrupt fu
 	t.Parallel()
 	p := newPool(t, namespace, w)
 	p.StartRollout("sim-v2")
-	p.WaitForStatus(5*time.Minute, reached(firstWarmUp))
+	p.WaitForStatus(5*time.Minute, reached(firstLatencyCheck))
 	disrupt(p, p.anyPod(client.MatchingLabels{"revision": "v1"}))
 	p.WaitForStatus(time.Minute, func(s v1alpha1.InferenceCanaryStatus) bool { return s.DisruptedAt != nil })
 	p.WaitForStatus(10*time.Minute, func(s v1alpha1.InferenceCanaryStatus) bool { return s.DisruptedAt == nil })
@@ -352,7 +357,7 @@ func testRollback(t *testing.T, namespace, degradation, signal string) {
 	t.Parallel()
 	p := newPool(t, namespace, chats)
 	p.StartRollout("sim-v2")
-	p.WaitForStatus(10*time.Minute, reached(lastWarmUp))
+	p.WaitForStatus(10*time.Minute, reached(lastLatencyCheck))
 	p.reconfigureSimulators("v2", degradation)
 	p.WaitForPhase(5*time.Minute, "RolledBack")
 

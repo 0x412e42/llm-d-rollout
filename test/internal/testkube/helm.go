@@ -24,16 +24,15 @@ func Template(t *testing.T, arguments ...string) string {
 		"--set=eppConfigMaps={router-epp},prometheusURL=http://prometheus"}, arguments...)...)
 }
 
-// MetricsProfiles returns the file the chart gives the controller.
-func MetricsProfiles(t *testing.T, arguments ...string) []byte {
+// AnalysisFiles returns the files the chart gives the controller.
+func AnalysisFiles(t *testing.T, arguments ...string) (profiles, presets []byte) {
 	t.Helper()
-	const file = "metrics-profiles.yaml"
-	manifest := Template(t, append(arguments, "--show-only=templates/"+file)...)
+	manifest := Template(t, append(arguments, "--show-only=templates/analysis.yaml")...)
 	var configMap struct{ Data map[string]string }
 	if err := yaml.Unmarshal([]byte(manifest), &configMap); err != nil {
 		t.Fatal(err)
 	}
-	return []byte(configMap.Data[file])
+	return []byte(configMap.Data["metrics-profiles.yaml"]), []byte(configMap.Data["analysis-presets.yaml"])
 }
 
 func Helm(t *testing.T, arguments ...string) string {

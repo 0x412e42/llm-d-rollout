@@ -264,22 +264,28 @@ func (p *pool) restartRouter() {
 	p.routerColdSince = p.now
 }
 
-func (p *pool) Check(context.Context, Subject, time.Duration) error {
+func (p *pool) Check(context.Context, Subject, []Signal, time.Duration) error {
 	return p.checkErr
 }
 
-func (p *pool) Compare(_ context.Context, stable, canary Subject, _ time.Duration) (Comparison, error) {
+func (p *pool) Compare(_ context.Context, stable, canary Subject, _ []Signal, _ time.Duration) (Comparison, error) {
 	if p.loaded != p.written && !p.loaded.byPods && !p.written.byPods {
 		p.t.Error("analysis ran before the router loaded the share")
 	}
 	p.compared = append(p.compared, p.share("v2"))
-	stableITL, stableTTFT, canaryTTFT := 0.01, 0.1, 0.9
+	canaryTTFT := 0.9
 	if p.now.Sub(p.writtenAt) > warmUpTime && p.now.Sub(p.routerColdSince) > warmUpTime {
 		canaryTTFT = p.canaryTTFT
 	}
+	stats := func(subject Subject, errors, itl, ttft float64) Stats {
+		return Stats{
+			Requests: p.requests, HitRate: p.observedHitRate(p.averageHitRate(subject, p.now)),
+			Signals: map[Signal]*float64{errorRate: &errors, tokenP95: &itl, firstTokenP50: &ttft, firstTokenP99: &ttft},
+		}
+	}
 	return Comparison{
-		Stable:        Stats{Requests: p.requests, HitRate: p.observedHitRate(p.averageHitRate(stable, p.now)), ITL: &stableITL, TTFT: &stableTTFT, TTFTP99: &stableTTFT},
-		Canary:        Stats{Requests: p.requests, HitRate: p.observedHitRate(p.averageHitRate(canary, p.now)), ErrorRate: p.canaryErrors, ITL: &p.canaryITL, TTFT: &canaryTTFT, TTFTP99: &canaryTTFT},
+		Stable:        stats(stable, 0, 0.01, 0.1),
+		Canary:        stats(canary, p.canaryErrors, p.canaryITL, canaryTTFT),
 		Drawn:         10 * p.requests,
 		ObservedShare: cmp.Or(p.observedShare, p.share("v2")),
 		OverflowRate:  p.overflowRate,
@@ -339,29 +345,50 @@ func (p *pool) hitRate(pod string, at time.Time) float64 {
 	return warmHitRate * indexed
 }
 
+var (
+	errorRate     = Signal{Name: "errorRate"}
+	tokenP95      = Signal{Name: "itl", Quantile: 0.95}
+	firstTokenP50 = Signal{Name: "ttft", Quantile: 0.5}
+	firstTokenP99 = Signal{Name: "ttft", Quantile: 0.99}
+)
+
+// testChecks are the presets of the chart.
+func testChecks() map[string]Check {
+	health := Check{
+		{Name: "errorRate", Signal: errorRate, MaxIncreasePoints: new(5)},
+		{Name: "itlP95", Signal: tokenP95, MaxIncreasePercent: new(20)},
+	}
+	latency := append(slices.Clone(health),
+		Criterion{Name: "ttftP50", Signal: firstTokenP50, MaxIncreasePercent: new(20), CacheSensitive: true},
+		Criterion{Name: "ttftP99", Signal: firstTokenP99, MaxIncreasePercent: new(100), CacheSensitive: true, MinRequests: 200},
+	)
+	return map[string]Check{"Health": health, "Latency": latency}
+}
+
 func testSpec() Spec {
+	warmUp := WarmUp{Timeout: 15 * time.Minute, MinHitRatePercent: new(80)}
 	return Spec{
 		CanaryDeployment: "v2",
 		StableReplicas:   3,
 		Steps: []Step{
 			{SetWeight: new(10)},
-			{Analyze: &Analyze{Check: CheckHealth, Interval: 30 * time.Second, Count: 3, FailureLimit: 1, Timeout: time.Hour}},
-			{WarmUp: &WarmUp{Interval: 15 * time.Second, Timeout: 15 * time.Minute, MinHitRatePercent: 80}},
-			{Analyze: &Analyze{Check: CheckLatency, Interval: 30 * time.Second, Count: 3, Timeout: time.Hour}},
+			{Analyze: &Analyze{Check: "Health", Interval: 30 * time.Second, Count: 3, FailureLimit: 1, Timeout: time.Hour}},
+			{Analyze: &Analyze{Check: "Latency", WarmUp: warmUp, Interval: 30 * time.Second, Count: 3, Timeout: time.Hour}},
 			{SetWeight: new(50)},
-			{WarmUp: &WarmUp{Interval: 15 * time.Second, Timeout: 15 * time.Minute, MinHitRatePercent: 80}},
-			{Analyze: &Analyze{Check: CheckLatency, Interval: 30 * time.Second, Count: 3, Timeout: time.Hour}},
+			{Analyze: &Analyze{Check: "Latency", WarmUp: warmUp, Interval: 30 * time.Second, Count: 3, Timeout: time.Hour}},
 		},
 		Replacement: Replacement{
 			MaxSurge: 1, WarmUpTimeout: 10 * time.Minute,
-			HealthCheck: Analyze{Check: CheckHealth, Interval: 15 * time.Second, Count: 3, FailureLimit: 1, Timeout: time.Hour},
+			HealthCheck: Analyze{Check: "Health", WarmUp: WarmUp{Timeout: 10 * time.Minute}, Interval: 15 * time.Second, Count: 3, FailureLimit: 1, Timeout: time.Hour},
 		},
 		ProgressTimeout:   10 * time.Minute,
 		DisruptionTimeout: 6 * time.Hour,
 		Window:            time.Minute,
-		Profile:           MetricsProfile{Name: "engine", Known: true, HitRate: true},
+		Profile: MetricsProfile{
+			Name: "engine", Known: true, HitRate: true, Signals: map[string]bool{"errorRate": false, "itl": true, "ttft": true},
+		},
+		Checks: testChecks(),
 		Limits: Limits{
-			ITLIncreasePercent: 20, TTFTIncreasePercent: 20, TTFTP99IncreasePercent: 100, ErrorRateIncreasePercent: 5,
 			OverflowPercent: 5, WarmUpTolerancePercent: 5, MinRequests: 20,
 			MinHitRatePercent: 80, HitRateGapPoints: 3,
 		},
@@ -414,6 +441,11 @@ func inPhase(phase Phase) func(State) bool {
 	return func(s State) bool { return s.Phase == phase }
 }
 
+// sampling reports whether the cache-sensitive step has finished its warm-up.
+func sampling(step int) func(State) bool {
+	return func(s State) bool { return s.Step == step && !s.WarmedAt.IsZero() }
+}
+
 func promoted(s State) bool {
 	return s.Phase == PhaseStable && s.Stable.Version == "2"
 }
@@ -445,7 +477,7 @@ func TestDegradedCanaryIsRolledBack(t *testing.T) {
 	for name, degrade := range tests {
 		t.Run(name, func(t *testing.T) {
 			r := &run{pool: newPool(t), spec: testSpec()}
-			r.until(func(s State) bool { return s.Step == 5 })
+			r.until(func(s State) bool { return s.Step == 4 })
 			degrade(r.pool)
 			r.until(inPhase(PhaseRolledBack))
 			r.pool.settle()
@@ -658,12 +690,12 @@ func TestHoldsThatRestartTheStepRestartItsTimeout(t *testing.T) {
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			r := &run{pool: newPool(t), spec: testSpec()}
-			r.until(func(s State) bool { return s.Step == 3 })
+			r.until(sampling(2))
 			ended := countOf(r.events, test.ended)
 			test.disrupt(r.pool)
 			r.until(func(State) bool { return countOf(r.events, test.ended) > ended })
-			if r.state.Step != 3 || !r.state.StepStartedAt.Equal(r.pool.now) {
-				t.Errorf("step %d started at %v, want step 3 at the end of the hold %v", r.state.Step, r.state.StepStartedAt, r.pool.now)
+			if r.state.Step != 2 || !r.state.StepStartedAt.Equal(r.pool.now) {
+				t.Errorf("step %d started at %v, want step 2 at the end of the hold %v", r.state.Step, r.state.StepStartedAt, r.pool.now)
 			}
 		})
 	}
@@ -671,7 +703,7 @@ func TestHoldsThatRestartTheStepRestartItsTimeout(t *testing.T) {
 
 func TestFirstSampleAfterLowTrafficDoesNotCount(t *testing.T) {
 	r := &run{pool: newPool(t), spec: testSpec()}
-	r.until(func(s State) bool { return s.Step == 3 })
+	r.until(sampling(2))
 	r.pool.requests = 0
 	r.until(func(s State) bool { return s.Inconclusive == 3 })
 	r.pool.requests, r.pool.canaryErrors = 100, 0.9
@@ -687,7 +719,7 @@ func TestFirstSampleAfterLowTrafficDoesNotCount(t *testing.T) {
 
 func TestErrorsAfterLowTrafficStillFail(t *testing.T) {
 	r := &run{pool: newPool(t), spec: testSpec()}
-	r.until(func(s State) bool { return s.Step == 3 })
+	r.until(sampling(2))
 	r.pool.requests = 0
 	r.until(func(s State) bool { return s.Inconclusive == 3 })
 	r.pool.requests, r.pool.canaryErrors = 100, 0.9
@@ -734,7 +766,7 @@ func TestColdStablePodsHoldTheRolloutUntilWarm(t *testing.T) {
 	for name, disrupt := range tests {
 		t.Run(name, func(t *testing.T) {
 			r := &run{pool: newPool(t), spec: testSpec()}
-			r.until(func(s State) bool { return s.Step == 3 && s.Samples == 1 })
+			r.until(func(s State) bool { return s.Step == 2 && s.Samples == 1 })
 			disruptedAt := r.pool.now
 			disrupt(r.pool)
 			r.until(func(s State) bool { return !s.DisruptedAt.IsZero() })
@@ -743,8 +775,8 @@ func TestColdStablePodsHoldTheRolloutUntilWarm(t *testing.T) {
 			if held := warmAt.Sub(disruptedAt); held < warmUpTime {
 				t.Errorf("held for %s, but warming up takes %s", held, warmUpTime)
 			}
-			if r.state.Step != 3 || r.state.Samples != 0 || !r.state.DisruptedAt.IsZero() {
-				t.Errorf("state after the hold = %+v, want step 3 without samples", r.state)
+			if r.state.Step != 2 || r.state.Samples != 0 || !r.state.DisruptedAt.IsZero() {
+				t.Errorf("state after the hold = %+v, want step 2 without samples", r.state)
 			}
 			r.until(func(s State) bool { return s.Samples == 1 })
 			if sampled := r.state.LastSampleAt.Sub(warmAt); sampled < r.spec.Window {
@@ -760,7 +792,7 @@ func TestColdStablePodsHoldTheRolloutUntilWarm(t *testing.T) {
 
 func TestSlowStartOfAStablePodExtendsTheHold(t *testing.T) {
 	r := &run{pool: newPool(t), spec: testSpec()}
-	r.until(func(s State) bool { return s.Step == 3 })
+	r.until(sampling(2))
 	replacement := &r.pool.deployments["v1"].Pods[0]
 	r.pool.restart(replacement)
 	replacement.Ready = false
@@ -780,7 +812,7 @@ func TestSlowStartOfAStablePodExtendsTheHold(t *testing.T) {
 
 func TestAnotherRestartExtendsTheHold(t *testing.T) {
 	r := &run{pool: newPool(t), spec: testSpec()}
-	r.until(func(s State) bool { return s.Step == 3 })
+	r.until(sampling(2))
 	r.pool.restart(&r.pool.deployments["v1"].Pods[0])
 	r.until(func(s State) bool { return !s.DisruptedAt.IsZero() })
 	first := r.state.DisruptedAt
@@ -799,7 +831,7 @@ func TestAnotherRestartExtendsTheHold(t *testing.T) {
 
 func TestColdStablePodsRollBackAfterTheTimeout(t *testing.T) {
 	r := &run{pool: newPool(t), spec: testSpec()}
-	r.until(func(s State) bool { return s.Step == 3 })
+	r.until(sampling(2))
 	r.pool.requests = 1
 	r.pool.restart(&r.pool.deployments["v1"].Pods[0])
 	disruptedAt := r.pool.now
@@ -814,7 +846,7 @@ func TestColdStablePodsRollBackAfterTheTimeout(t *testing.T) {
 
 func TestVersionIsRetriedByHandAfterStableStayedCold(t *testing.T) {
 	r := &run{pool: newPool(t), spec: testSpec()}
-	r.until(func(s State) bool { return s.Step == 3 })
+	r.until(sampling(2))
 	r.pool.requests = 1
 	r.pool.restart(&r.pool.deployments["v1"].Pods[0])
 	r.until(inPhase(PhaseRolledBack))
@@ -840,8 +872,8 @@ func TestCanaryBelowTheHitRateOfStableIsHeldThenRolledBack(t *testing.T) {
 	}
 	stepStartedAt := r.state.StepStartedAt
 	r.until(inPhase(PhaseRolledBack))
-	if held := r.pool.now.Sub(stepStartedAt); held < r.spec.Steps[2].WarmUp.Timeout {
-		t.Errorf("rolled back after %s, want %s", held, r.spec.Steps[2].WarmUp.Timeout)
+	if held := r.pool.now.Sub(stepStartedAt); held < r.spec.Steps[2].Analyze.WarmUp.Timeout {
+		t.Errorf("rolled back after %s, want %s", held, r.spec.Steps[2].Analyze.WarmUp.Timeout)
 	}
 	if !r.state.BelowStableSince.IsZero() {
 		t.Error("the hold outlived the rollback")
@@ -858,7 +890,7 @@ func TestHeldCanaryContinuesOnceItReachesTheHitRateOfStable(t *testing.T) {
 	r.pool.canaryHitRate = warmHitRate / 2
 	r.until(func(s State) bool { return !s.BelowStableSince.IsZero() })
 	r.pool.canaryHitRate = warmHitRate
-	r.until(func(s State) bool { return s.Step == 3 })
+	r.until(sampling(2))
 	if !r.state.BelowStableSince.IsZero() {
 		t.Error("the hold outlived the warm-up")
 	}
@@ -866,28 +898,47 @@ func TestHeldCanaryContinuesOnceItReachesTheHitRateOfStable(t *testing.T) {
 }
 
 func TestLowCanaryHitRateIsAccepted(t *testing.T) {
-	tests := map[string][]Step{
-		"above_the_limit": {
-			{SetWeight: new(10)},
-			{WarmUp: &WarmUp{Interval: 15 * time.Second, Timeout: 15 * time.Minute, MinHitRatePercent: 30}},
-			{Analyze: &Analyze{Check: CheckLatency, Interval: 30 * time.Second, Count: 3, Timeout: time.Hour}},
-		},
-		"no_stable_traffic_to_compare_with": {
-			{SetWeight: new(100)},
-			{WarmUp: &WarmUp{Interval: 15 * time.Second, Timeout: 15 * time.Minute, MinHitRatePercent: 80}},
-		},
+	r := &run{pool: newPool(t), spec: testSpec()}
+	r.spec.Steps = r.spec.Steps[:3]
+	r.spec.Steps[2].Analyze.WarmUp.MinHitRatePercent = new(30)
+	r.pool.canaryHitRate = warmHitRate / 2
+	r.until(func(s State) bool { return promoted(s) || s.Phase == PhaseRolledBack })
+	if !promoted(r.state) {
+		t.Errorf("phase = %s, reason %q, want promoted", r.state.Phase, r.state.Reason)
 	}
-	for name, steps := range tests {
-		t.Run(name, func(t *testing.T) {
-			r := &run{pool: newPool(t), spec: testSpec()}
-			r.spec.Steps = steps
-			r.pool.canaryHitRate = warmHitRate / 2
-			r.until(func(s State) bool { return promoted(s) || s.Phase == PhaseRolledBack })
-			if !promoted(r.state) {
-				t.Errorf("phase = %s, reason %q, want promoted", r.state.Phase, r.state.Reason)
-			}
-		})
+}
+
+func TestCacheIsWarmedUpOncePerWeight(t *testing.T) {
+	r := &run{pool: newPool(t), spec: testSpec()}
+	r.spec.Steps = slices.Insert(r.spec.Steps, 3, r.spec.Steps[2])
+	r.until(promoted)
+	if n := countOf(r.events, "CanaryWarm"); n != 2 {
+		t.Errorf("CanaryWarm reported %d times, want once for each of 2 weights", n)
 	}
+}
+
+func TestWarmUpDoesNotShortenTheAnalysisTimeout(t *testing.T) {
+	r := &run{pool: newPool(t), spec: testSpec()}
+	r.until(sampling(2))
+	if !r.state.StepStartedAt.Equal(r.state.WarmedAt) {
+		t.Errorf("the timeout runs from %v, want the end of the warm-up %v", r.state.StepStartedAt, r.state.WarmedAt)
+	}
+}
+
+func TestPauseStepWaits(t *testing.T) {
+	r := &run{pool: newPool(t), spec: testSpec()}
+	const pause = 25 * time.Minute
+	r.spec.Steps = slices.Insert(r.spec.Steps, 1, Step{Pause: new(pause)})
+	r.until(func(s State) bool { return s.Step == 1 })
+	startedAt := r.pool.now
+	r.until(func(s State) bool { return s.Step == 2 })
+	if waited := r.pool.now.Sub(startedAt); waited != pause {
+		t.Errorf("waited %s, want %s", waited, pause)
+	}
+	if r.state.AppliedPercent != 10 {
+		t.Errorf("percent = %d after the pause, want 10", r.state.AppliedPercent)
+	}
+	r.until(promoted)
 }
 
 func assertRetriedOnlyByHand(t *testing.T, r *run, cause RollbackCause) {
@@ -954,7 +1005,7 @@ func TestStableMustReturnToItsHitRateBeforeTheDisruption(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			r := &run{pool: newPool(t), spec: testSpec()}
 			r.spec.Limits.MinHitRatePercent = test.minPercent
-			r.until(func(s State) bool { return s.Step == 3 })
+			r.until(sampling(2))
 			r.pool.restartedHitRate = warmHitRate / 2
 			for i := range test.restarted {
 				r.pool.restart(&r.pool.deployments["v1"].Pods[i])
@@ -969,7 +1020,7 @@ func TestStableMustReturnToItsHitRateBeforeTheDisruption(t *testing.T) {
 
 func TestPauseStopsTheDisruptionTimeout(t *testing.T) {
 	r := &run{pool: newPool(t), spec: testSpec()}
-	r.until(func(s State) bool { return s.Step == 3 })
+	r.until(sampling(2))
 	r.pool.restart(&r.pool.deployments["v1"].Pods[0])
 	r.until(func(s State) bool { return !s.DisruptedAt.IsZero() })
 	r.spec.Paused = true
@@ -1034,11 +1085,11 @@ func TestRolloutWithoutStableTrafficDoesNotStart(t *testing.T) {
 
 func TestHoldForALowHitRateEndsOnceTheCanaryCatchesUp(t *testing.T) {
 	r := &run{pool: newPool(t), spec: testSpec()}
-	r.until(func(s State) bool { return s.Step == 3 })
+	r.until(sampling(2))
 	r.pool.canaryHitRate, r.pool.canaryTTFT = warmHitRate/2, 0.5
 	r.until(func(s State) bool { return s.Inconclusive == 3 })
-	if r.state.Step != 3 || r.state.Samples != 0 || r.state.BelowStableSince.IsZero() {
-		t.Errorf("state = %+v, want step 3 held with inconclusive samples only", r.state)
+	if r.state.Step != 2 || r.state.Samples != 0 || r.state.BelowStableSince.IsZero() {
+		t.Errorf("state = %+v, want step 2 held with inconclusive samples only", r.state)
 	}
 	if n := countOf(r.events, "CanaryBelowStableHitRate"); n != 1 {
 		t.Errorf("CanaryBelowStableHitRate reported %d times, want once", n)
@@ -1053,13 +1104,13 @@ func TestHoldForALowHitRateEndsOnceTheCanaryCatchesUp(t *testing.T) {
 
 func TestSlowFirstTokenAtALowHitRateRejectsNothing(t *testing.T) {
 	r := &run{pool: newPool(t), spec: testSpec()}
-	r.until(func(s State) bool { return s.Step == 3 })
+	r.until(sampling(2))
 	r.pool.canaryHitRate, r.pool.canaryTTFT = warmHitRate/2, 0.5
 	r.until(func(s State) bool { return !s.BelowStableSince.IsZero() })
 	heldSince := r.state.BelowStableSince
 	r.until(inPhase(PhaseRolledBack))
-	if held := r.pool.now.Sub(heldSince); held < r.spec.Steps[2].WarmUp.Timeout {
-		t.Errorf("rolled back after %s, want %s", held, r.spec.Steps[2].WarmUp.Timeout)
+	if held := r.pool.now.Sub(heldSince); held < r.spec.Steps[2].Analyze.WarmUp.Timeout {
+		t.Errorf("rolled back after %s, want %s", held, r.spec.Steps[2].Analyze.WarmUp.Timeout)
 	}
 	if slices.Contains(r.events, "AnalysisSampleFailed") {
 		t.Error("a slow first token failed a sample despite the low hit rate")
@@ -1070,12 +1121,12 @@ func TestSlowFirstTokenAtALowHitRateRejectsNothing(t *testing.T) {
 
 func TestPauseStopsTheTimeoutOfALowHitRate(t *testing.T) {
 	r := &run{pool: newPool(t), spec: testSpec()}
-	r.until(func(s State) bool { return s.Step == 3 })
+	r.until(sampling(2))
 	r.pool.canaryHitRate, r.pool.canaryTTFT = warmHitRate/2, 0.5
 	r.until(func(s State) bool { return !s.BelowStableSince.IsZero() })
 	r.spec.Paused = true
 	r.until(func(s State) bool { return !s.PausedAt.IsZero() })
-	r.pool.now = r.pool.now.Add(2 * r.spec.Steps[2].WarmUp.Timeout)
+	r.pool.now = r.pool.now.Add(2 * r.spec.Steps[2].Analyze.WarmUp.Timeout)
 	r.spec.Paused = false
 	r.until(func(s State) bool { return s.Inconclusive == 3 })
 	if r.state.Phase != PhaseProgressing {
@@ -1134,7 +1185,7 @@ func countOf(events []string, reason string) int {
 
 func TestChangedStepsRestart(t *testing.T) {
 	r := &run{pool: newPool(t), spec: testSpec()}
-	r.until(func(s State) bool { return s.Step == 4 })
+	r.until(func(s State) bool { return s.Step == 3 })
 	*r.spec.Steps[0].SetWeight = 5
 	r.until(func(s State) bool { return s.AppliedPercent == 5 })
 	r.until(promoted)
@@ -1238,32 +1289,43 @@ func TestAmbiguousStableIsNotAdopted(t *testing.T) {
 	}
 }
 
-func TestSpecValidation(t *testing.T) {
+func TestStepValidation(t *testing.T) {
 	weight := func(percent int) Step { return Step{SetWeight: &percent} }
-	analyze := func(check Check) Step { return Step{Analyze: &Analyze{Check: check, Count: 3, Timeout: time.Hour}} }
-	warm := Step{WarmUp: &WarmUp{Timeout: 10 * time.Minute}}
-	tests := []struct {
-		name  string
-		steps []Step
-		valid bool
-	}{
-		{"latency_after_warm_up", []Step{weight(10), warm, analyze(CheckLatency)}, true},
-		{"health_on_a_cold_canary", []Step{weight(10), analyze(CheckHealth)}, true},
-		{"latency_on_a_cold_canary", []Step{weight(10), analyze(CheckLatency)}, false},
-		{"latency_after_a_new_weight", []Step{weight(10), warm, weight(20), analyze(CheckLatency)}, false},
-		{"analysis_without_stable_traffic", []Step{weight(100), analyze(CheckHealth)}, false},
-		{"analysis_without_canary_traffic", []Step{analyze(CheckHealth)}, false},
-		{"timeout_shorter_than_the_samples", []Step{weight(10), {Analyze: &Analyze{Check: CheckHealth, Interval: time.Minute, Count: 3, Timeout: 3 * time.Minute}}}, false},
-		{"timeout_shorter_than_a_plateau", []Step{weight(10), {WarmUp: &WarmUp{Timeout: time.Minute}}}, false},
+	analyze := func(check string, warmUp WarmUp) Step {
+		return Step{Analyze: &Analyze{Check: check, WarmUp: warmUp, Interval: time.Minute, Count: 3, Timeout: time.Hour}}
 	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
+	warmUp := WarmUp{Timeout: 10 * time.Minute, MinHitRatePercent: new(0)}
+	short := analyze("Health", WarmUp{})
+	short.Analyze.Timeout = 3 * time.Minute
+	tests := map[string]struct {
+		steps []Step
+		want  string
+	}{
+		"cache_sensitive":                  {[]Step{weight(10), analyze("Latency", warmUp)}, ""},
+		"not_cache_sensitive":              {[]Step{weight(10), analyze("Health", WarmUp{})}, ""},
+		"warm_up_shorter_than_a_plateau":   {[]Step{weight(10), analyze("Latency", WarmUp{Timeout: time.Minute})}, "steps[1]: analyze.warmUp.timeout"},
+		"no_minimum_hit_rate":              {[]Step{weight(10), analyze("Latency", WarmUp{Timeout: time.Hour})}, "minHitRatePercent is required"},
+		"analysis_without_stable_traffic":  {[]Step{weight(100), analyze("Health", WarmUp{})}, "no stable traffic"},
+		"analysis_without_canary_traffic":  {[]Step{analyze("Health", WarmUp{})}, "earlier setWeight"},
+		"timeout_shorter_than_the_samples": {[]Step{weight(10), short}, "analyze.timeout"},
+		"pause":                            {[]Step{weight(10), {Pause: new(time.Minute)}}, ""},
+		"negative_pause":                   {[]Step{weight(10), {Pause: new(-time.Minute)}}, "pause must be positive"},
+		"empty_step":                       {[]Step{{}}, "one of setWeight, pause, analyze"},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
 			spec := testSpec()
 			spec.Steps = test.steps
-			if err := spec.Validate(); (err == nil) != test.valid {
-				t.Errorf("Validate() = %v, want valid %v", err, test.valid)
-			}
+			assertProblem(t, spec.Validate(), test.want)
 		})
+	}
+}
+
+// assertProblem wants no error if want is empty.
+func assertProblem(t *testing.T, err error, want string) {
+	t.Helper()
+	if want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
+		t.Errorf("error = %v, want %q", err, want)
 	}
 }
 
@@ -1280,9 +1342,7 @@ func TestReplacementValidation(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			spec := testSpec()
 			test.change(&spec)
-			if err := spec.Validate(); err == nil || !strings.Contains(err.Error(), test.want) {
-				t.Errorf("Validate() = %v, want an error about %s", err, test.want)
-			}
+			assertProblem(t, spec.Validate(), test.want)
 		})
 	}
 }

@@ -1,9 +1,11 @@
 package rollout
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"maps"
 	"slices"
 	"time"
 )
@@ -11,17 +13,6 @@ import (
 // WarmUpWindows is how many consecutive windows of cache hit rate must agree
 // before the cache counts as warm.
 const WarmUpWindows = 3
-
-type Check string
-
-const (
-	// CheckHealth compares signals that do not depend on the KV cache: ITL,
-	// errors, overflow, and whether the canary gets requests at all.
-	CheckHealth Check = "Health"
-	// CheckLatency adds TTFT to CheckHealth and is valid only on a warm canary.
-	// A slow TTFT fails it only if the canary's hit rate is close to stable.
-	CheckLatency Check = "Latency"
-)
 
 type Spec struct {
 	CanaryDeployment string
@@ -36,6 +27,7 @@ type Spec struct {
 	DisruptionTimeout time.Duration
 	Window            time.Duration
 	Profile           MetricsProfile
+	Checks            map[string]Check
 	Limits            Limits
 	Paused            bool
 	Abort             bool
@@ -45,13 +37,15 @@ type MetricsProfile struct {
 	Name  string
 	Known bool
 	// HitRate reports whether the profile has a hit rate. Without one, nothing
-	// waits for a warm cache, and a slow TTFT always fails a sample.
+	// waits for a warm cache or is excused by a cold one.
 	HitRate bool
+	// Signals tells for each signal whether its query needs a quantile.
+	Signals map[string]bool
 }
 
 type Step struct {
 	SetWeight *int
-	WarmUp    *WarmUp
+	Pause     *time.Duration
 	Analyze   *Analyze
 }
 
@@ -64,13 +58,13 @@ type Replacement struct {
 }
 
 type WarmUp struct {
-	Interval          time.Duration
 	Timeout           time.Duration
-	MinHitRatePercent int
+	MinHitRatePercent *int
 }
 
 type Analyze struct {
-	Check        Check
+	Check        string
+	WarmUp       WarmUp
 	Interval     time.Duration
 	Count        int
 	FailureLimit int
@@ -78,15 +72,11 @@ type Analyze struct {
 }
 
 type Limits struct {
-	ITLIncreasePercent       int
-	TTFTIncreasePercent      int
-	TTFTP99IncreasePercent   int
-	ErrorRateIncreasePercent int
-	OverflowPercent          int
-	HitRateGapPoints         int
-	WarmUpTolerancePercent   int
-	MinHitRatePercent        int
-	MinRequests              int
+	OverflowPercent        int
+	HitRateGapPoints       int
+	WarmUpTolerancePercent int
+	MinHitRatePercent      int
+	MinRequests            int
 }
 
 func (s Spec) Validate() error {
@@ -105,40 +95,57 @@ func (s Spec) Validate() error {
 	if s.DisruptionTimeout <= s.plateauTime() {
 		return fmt.Errorf("stableDisruption.timeout must exceed %s, the time needed to observe a plateau", s.plateauTime())
 	}
+	if err := s.validateChecks(); err != nil {
+		return err
+	}
 	if err := s.validateReplacement(); err != nil {
 		return err
 	}
-	weight, weighted, warm := 0, false, false
+	weight := 0
 	for i, step := range s.Steps {
 		switch {
 		case step.SetWeight != nil:
-			weight, weighted, warm = *step.SetWeight, true, false
-		case step.WarmUp != nil:
-			if !weighted || weight == 0 {
-				return fmt.Errorf("steps[%d]: waitFor needs an earlier setWeight above 0", i)
+			weight = *step.SetWeight
+		case step.Pause != nil:
+			if *step.Pause <= 0 {
+				return fmt.Errorf("steps[%d]: pause must be positive", i)
 			}
-			if step.WarmUp.Timeout <= s.plateauTime() {
-				return fmt.Errorf("steps[%d]: waitFor.timeout must exceed %s, the time needed to observe a plateau", i, s.plateauTime())
-			}
-			warm = true
 		case step.Analyze != nil:
-			if !weighted || weight == 0 {
+			if weight == 0 {
 				return fmt.Errorf("steps[%d]: analyze needs an earlier setWeight above 0", i)
 			}
 			if weight == 100 {
 				return fmt.Errorf("steps[%d]: analyze at weight 100 has no stable traffic to compare with", i)
 			}
-			if step.Analyze.Check == CheckLatency && !warm {
-				return fmt.Errorf("steps[%d]: check %s needs a waitFor after the last setWeight, because TTFT depends on a warm cache", i, CheckLatency)
-			}
-			if err := s.validateSampling(*step.Analyze); err != nil {
+			if err := s.validateAnalyze(*step.Analyze); err != nil {
 				return fmt.Errorf("steps[%d]: analyze.%w", i, err)
 			}
 		default:
-			return fmt.Errorf("steps[%d]: one of setWeight, waitFor, analyze is required", i)
+			return fmt.Errorf("steps[%d]: one of setWeight, pause, analyze is required", i)
 		}
 	}
 	return nil
+}
+
+func (s Spec) validateChecks() error {
+	for _, name := range slices.Sorted(maps.Keys(s.Checks)) {
+		if err := s.Checks[name].Validate(s.Profile); err != nil {
+			return fmt.Errorf("check %s: %w", name, err)
+		}
+	}
+	return nil
+}
+
+func (s Spec) validateAnalyze(step Analyze) error {
+	if s.Checks[step.Check].cacheSensitive() {
+		if step.WarmUp.Timeout <= s.plateauTime() {
+			return fmt.Errorf("warmUp.timeout must exceed %s, the time needed to observe a plateau", s.plateauTime())
+		}
+		if step.WarmUp.MinHitRatePercent == nil {
+			return fmt.Errorf("warmUp.minHitRatePercent is required, because check %s has no preset with a default", step.Check)
+		}
+	}
+	return s.validateSampling(step)
 }
 
 func (s Spec) validateReplacement() error {
@@ -179,26 +186,18 @@ func (s Spec) samplingTime(step Analyze) time.Duration {
 	return s.Window + time.Duration(step.Count-1)*step.Interval
 }
 
-func (s Spec) warmUpBefore(index int) WarmUp {
-	for _, step := range slices.Backward(s.Steps[:index]) {
-		if step.WarmUp != nil {
-			return *step.WarmUp
+func (s Spec) signals() []Signal {
+	criteria := slices.Clone(s.Checks[s.Replacement.HealthCheck.Check])
+	for _, step := range s.Steps {
+		if step.Analyze != nil {
+			criteria = append(criteria, s.Checks[step.Analyze.Check]...)
 		}
 	}
-	return WarmUp{}
+	return criteria.signals()
 }
 
 func (s Spec) stepsHash() string {
 	hash := fnv.New64a()
-	for _, step := range s.Steps {
-		switch {
-		case step.SetWeight != nil:
-			fmt.Fprintf(hash, "weight%d;", *step.SetWeight)
-		case step.WarmUp != nil:
-			fmt.Fprintf(hash, "warm%+v;", *step.WarmUp)
-		case step.Analyze != nil:
-			fmt.Fprintf(hash, "analyze%+v;", *step.Analyze)
-		}
-	}
+	_ = json.NewEncoder(hash).Encode(s.Steps)
 	return fmt.Sprintf("%016x", hash.Sum64())
 }

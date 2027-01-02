@@ -12,14 +12,23 @@ const (
 	verdictPass verdict = iota
 	verdictFail
 	verdictInconclusive
-	// verdictLowHitRate means that only TTFT is out of bounds, and cache misses
-	// can explain it.
+	// verdictLowHitRate means that only cache-sensitive criteria are out of bounds,
+	// and cache misses can explain it.
 	verdictLowHitRate
 )
 
-// minTailRequests is needed per version to compare p99. With fewer requests it
-// is close to the maximum, which a single slow request decides.
-const minTailRequests = 200
+func (v verdict) severity() int {
+	switch v {
+	case verdictPass:
+		return 0
+	case verdictInconclusive:
+		return 1
+	case verdictLowHitRate:
+		return 2
+	default:
+		return 3
+	}
+}
 
 func evaluate(check Check, spec Spec, share float64, comparison Comparison) (verdict, string) {
 	limits := spec.Limits
@@ -33,44 +42,23 @@ func evaluate(check Check, spec Spec, share float64, comparison Comparison) (ver
 	}
 
 	var failures []string
-	if increase := 100 * (canary.ErrorRate - stable.ErrorRate); increase > float64(limits.ErrorRateIncreasePercent)+errorRateNoise(stable, canary) {
-		failures = append(failures, fmt.Sprintf("error rate %.1f%% vs %.1f%% on stable", 100*canary.ErrorRate, 100*stable.ErrorRate))
-	}
 	if overflow := 100 * comparison.OverflowRate; overflow > float64(limits.OverflowPercent) {
 		failures = append(failures, fmt.Sprintf("%.1f%% of canary requests overflowed", overflow))
 	}
-	if regressed(stable.ITL, canary.ITL, limits.ITLIncreasePercent) {
-		failures = append(failures, fmt.Sprintf("ITL p95 %.4fs vs %.4fs on stable", *canary.ITL, *stable.ITL))
-	}
-	firstToken, detail := verdictPass, ""
-	if check == CheckLatency {
-		firstToken, detail = judgeFirstToken(spec, stable, canary)
-	}
-	if firstToken == verdictFail {
-		failures = append(failures, detail)
+	result, reason := verdictPass, ""
+	for _, criterion := range check {
+		judged, detail := criterion.judge(spec, stable, canary)
+		switch {
+		case judged == verdictFail:
+			failures = append(failures, detail)
+		case judged.severity() > result.severity():
+			result, reason = judged, detail
+		}
 	}
 	if len(failures) > 0 {
 		return verdictFail, strings.Join(failures, "; ")
 	}
-	if firstToken != verdictPass {
-		return firstToken, detail
-	}
-
-	if stable.ITL == nil || canary.ITL == nil {
-		return verdictInconclusive, "no ITL observations"
-	}
-	if check == CheckLatency && (stable.TTFT == nil || canary.TTFT == nil) {
-		return verdictInconclusive, "no TTFT observations"
-	}
-	return verdictPass, ""
-}
-
-// errorRateNoise is the difference, in percentage points, that healthy versions
-// can show. The rate combines counters of the router and the model server,
-// which are scraped at different moments; the error of both counts grows with
-// the square root of the requests.
-func errorRateNoise(stable, canary Stats) float64 {
-	return 100 * 2 * math.Sqrt(1/stable.Requests+1/canary.Requests)
+	return result, reason
 }
 
 // canJudgeShare reports whether a canary with exactly this share of the
@@ -86,41 +74,8 @@ func shareDeviates(share, observed float64) bool {
 	return observed > 0 && math.Abs(observed-share) > min(share, 1-share)/2
 }
 
-func describeSlowFirstToken(stable, canary Stats, limits Limits) string {
-	switch {
-	case regressed(stable.TTFT, canary.TTFT, limits.TTFTIncreasePercent):
-		return fmt.Sprintf("TTFT p50 %.4fs vs %.4fs on stable", *canary.TTFT, *stable.TTFT)
-	case min(stable.Requests, canary.Requests) < minTailRequests:
-		return ""
-	case regressed(stable.TTFTP99, canary.TTFTP99, limits.TTFTP99IncreasePercent):
-		return fmt.Sprintf("TTFT p99 %.4fs vs %.4fs on stable", *canary.TTFTP99, *stable.TTFTP99)
-	default:
-		return ""
-	}
-}
-
-func judgeFirstToken(spec Spec, stable, canary Stats) (verdict, string) {
-	slow := describeSlowFirstToken(stable, canary, spec.Limits)
-	switch {
-	case slow == "":
-		return verdictPass, ""
-	case !spec.Profile.HitRate:
-		return verdictFail, slow
-	case stable.HitRate == nil || canary.HitRate == nil:
-		return verdictInconclusive, slow + ", and no hit rate tells whether cache misses explain it"
-	case *canary.HitRate < spec.Limits.comparableHitRate(*stable.HitRate):
-		return verdictLowHitRate, slow
-	default:
-		return verdictFail, slow
-	}
-}
-
 func (l Limits) comparableHitRate(stable float64) float64 {
 	return stable - float64(l.HitRateGapPoints)/100
-}
-
-func regressed(stable, canary *float64, limitPercent int) bool {
-	return stable != nil && canary != nil && *canary > *stable*(1+float64(limitPercent)/100)
 }
 
 func plateaued(samples []CacheSample, limits Limits) bool {

@@ -3,6 +3,7 @@ package prom
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -10,24 +11,30 @@ import (
 	"time"
 
 	"go.yaml.in/yaml/v3"
+
+	"llm-d-rollout/internal/rollout"
 )
 
 const (
 	Requests  = "requests"
 	ErrorRate = "errorRate"
 	HitRate   = "hitRate"
-	ITLP95    = "itlP95"
-	TTFTP50   = "ttftP50"
-	TTFTP99   = "ttftP99"
 )
 
-var signals = []string{Requests, ErrorRate, HitRate, ITLP95, TTFTP50, TTFTP99}
+var (
+	requests  = rollout.Signal{Name: Requests}
+	errorRate = rollout.Signal{Name: ErrorRate}
+	hitRate   = rollout.Signal{Name: HitRate}
+)
 
-var quantiles = map[string]float64{ITLP95: 0.95, TTFTP50: 0.5, TTFTP99: 0.99}
+// Profile holds the query of each signal of a model server. Only Requests is
+// required.
+type Profile map[string]query
 
-// Profile holds a PromQL template for each signal of a model server. Only
-// HitRate may be missing.
-type Profile map[string]*template.Template
+type query struct {
+	*template.Template
+	usesQuantile bool
+}
 
 type Profiles map[string]Profile
 
@@ -57,52 +64,72 @@ func ParseProfiles(content []byte) (Profiles, error) {
 }
 
 func newProfile(queries map[string]string) (Profile, error) {
-	var problems []error
-	for signal := range queries {
-		if !slices.Contains(signals, signal) {
-			problems = append(problems, fmt.Errorf("unknown signal %s", signal))
-		}
-	}
 	profile := Profile{}
-	for _, signal := range signals {
+	var problems []error
+	for _, signal := range slices.Sorted(maps.Keys(queries)) {
 		if queries[signal] == "" {
-			if signal != HitRate {
-				problems = append(problems, fmt.Errorf("signal %s is required", signal))
-			}
 			continue
 		}
-		if err := profile.define(signal, queries[signal]); err != nil {
+		parsed, err := parseQuery(signal, queries[signal])
+		if err != nil {
 			problems = append(problems, err)
+			continue
+		}
+		profile[signal] = parsed
+	}
+	if queries[Requests] == "" {
+		problems = append(problems, fmt.Errorf("signal %s is required", Requests))
+	}
+	for _, signal := range []string{Requests, HitRate} {
+		if profile[signal].usesQuantile {
+			problems = append(problems, fmt.Errorf("signal %s must not use {{.Quantile}}", signal))
 		}
 	}
 	return profile, errors.Join(problems...)
 }
 
-// define renders the query once, because only that finds unknown variables.
-func (p Profile) define(signal, query string) error {
-	parsed, err := template.New(signal).Option("missingkey=error").Parse(query)
+// parseQuery renders the query, because only that finds unknown variables.
+func parseQuery(signal, text string) (query, error) {
+	parsed, err := template.New(signal).Option("missingkey=error").Parse(text)
 	if err != nil {
-		return fmt.Errorf("parse signal %s: %w", signal, err)
+		return query{}, fmt.Errorf("parse signal %s: %w", signal, err)
 	}
-	p[signal] = parsed
-	_, err = p.Render(signal, "namespace", []string{"pod"}, time.Minute)
-	return err
+	q := query{Template: parsed}
+	if _, err := q.render(rollout.Signal{Name: signal}, "namespace", []string{"pod"}, time.Minute); err == nil {
+		return q, nil
+	}
+	q.usesQuantile = true
+	_, err = q.render(rollout.Signal{Name: signal, Quantile: 0.5}, "namespace", []string{"pod"}, time.Minute)
+	return q, err
 }
 
 func (p Profile) Defines(signal string) bool {
-	return p[signal] != nil
+	return p[signal].Template != nil
 }
 
-func (p Profile) Render(signal, namespace string, pods []string, window time.Duration) (string, error) {
-	values := map[string]any{"Namespace": namespace, "Pods": podsRegex(pods), "Window": promDuration(window)}
-	if quantile, ok := quantiles[signal]; ok {
-		values["Quantile"] = quantile
+// Signals tells for each signal whether its query needs a quantile.
+func (p Profile) Signals() map[string]bool {
+	signals := map[string]bool{}
+	for name, query := range p {
+		signals[name] = query.usesQuantile
 	}
-	var query strings.Builder
-	if err := p[signal].Execute(&query, values); err != nil {
+	return signals
+}
+
+func (p Profile) Render(signal rollout.Signal, namespace string, pods []string, window time.Duration) (string, error) {
+	return p[signal.Name].render(signal, namespace, pods, window)
+}
+
+func (q query) render(signal rollout.Signal, namespace string, pods []string, window time.Duration) (string, error) {
+	values := map[string]any{"Namespace": namespace, "Pods": podsRegex(pods), "Window": promDuration(window)}
+	if signal.Quantile != 0 {
+		values["Quantile"] = signal.Quantile
+	}
+	var text strings.Builder
+	if err := q.Execute(&text, values); err != nil {
 		return "", fmt.Errorf("render signal %s: %w", signal, err)
 	}
-	return query.String(), nil
+	return text.String(), nil
 }
 
 // podsRegex needs no backslash, which a quoted PromQL string would have to

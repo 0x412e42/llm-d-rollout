@@ -68,48 +68,75 @@ spec:
                 type: boolean
               analysis:
                 default: {}
-                description: Analysis limits are relative to the stable version.
                 properties:
-                  maxErrorRateIncreasePercent:
-                    default: 5
-                    description: MaxErrorRateIncreasePercent is in percentage points.
-                    format: int32
-                    minimum: 0
-                    type: integer
+                  checks:
+                    additionalProperties:
+                      additionalProperties:
+                        description: |-
+                          Criterion bounds how much worse a signal may be on the canary than on stable. In
+                          a criterion of a preset, fields that are not set keep their value.
+                        properties:
+                          cacheSensitive:
+                            description: |-
+                              CacheSensitive criteria make analyze wait for a warm canary cache first, and do
+                              not fail a sample while the canary's hit rate is more than
+                              analysis.maxHitRateGapPoints below stable.
+                            type: boolean
+                          maxIncreasePercent:
+                            description: |-
+                              MaxIncreasePercent is relative to stable. Exactly one of maxIncreasePercent
+                              and maxIncreasePoints is required.
+                            format: int32
+                            minimum: 0
+                            type: integer
+                          maxIncreasePoints:
+                            description: |-
+                              MaxIncreasePoints is in percentage points, for signals that are a rate from 0
+                              to 1. A margin for noise is added.
+                            format: int32
+                            minimum: 0
+                            type: integer
+                          minRequests:
+                            description: MinRequests is needed per version and window,
+                              or the criterion is skipped.
+                            format: int32
+                            minimum: 0
+                            type: integer
+                          quantile:
+                            description: |-
+                              Quantile is required if the query of the signal uses {{.Quantile}}, and not
+                              allowed otherwise.
+                            exclusiveMaximum: true
+                            exclusiveMinimum: true
+                            maximum: 1
+                            minimum: 0
+                            type: number
+                          signal:
+                            description: Signal is a signal of the metrics profile.
+                            minLength: 1
+                            type: string
+                        type: object
+                      description: Check maps the name of each criterion to it.
+                      type: object
+                    description: |-
+                      Checks changes or adds criteria of the presets in the controller chart, and
+                      declares further checks. Changes of a preset also apply to the presets that
+                      include it, and those of Health to replacement.healthCheck.
+                    type: object
                   maxHitRateGapPoints:
                     default: 3
                     description: |-
                       MaxHitRateGapPoints is how far, in percentage points, the canary's cache
-                      hit rate may be below stable for a slow TTFT to fail a sample. Beyond that,
-                      cache misses can explain it, and the sample is inconclusive.
+                      hit rate may be below stable for a cache-sensitive criterion to fail a sample.
+                      Beyond that, cache misses can explain it, and the sample is inconclusive.
                     format: int32
                     maximum: 100
-                    minimum: 0
-                    type: integer
-                  maxITLIncreasePercent:
-                    default: 20
-                    format: int32
                     minimum: 0
                     type: integer
                   maxOverflowPercent:
                     default: 5
                     description: MaxOverflowPercent bounds canary requests sent away
                       because it was full.
-                    format: int32
-                    minimum: 0
-                    type: integer
-                  maxTTFTIncreasePercent:
-                    default: 20
-                    description: MaxTTFTIncreasePercent compares the p50 of both versions.
-                    format: int32
-                    minimum: 0
-                    type: integer
-                  maxTTFTP99IncreasePercent:
-                    default: 100
-                    description: |-
-                      MaxTTFTP99IncreasePercent compares the p99 of both versions. It is a
-                      guardrail for the tail, and not checked if either version has fewer than
-                      200 requests in the window.
                     format: int32
                     minimum: 0
                     type: integer
@@ -247,7 +274,8 @@ spec:
                     default:
                       count: 3
                       interval: 15s
-                    description: HealthCheck runs check Health between two replacements.
+                    description: HealthCheck samples the check Health between two
+                      replacements.
                     properties:
                       count:
                         default: 5
@@ -329,13 +357,9 @@ spec:
                         check:
                           default: Health
                           description: |-
-                            Check Health compares ITL, errors, and overflow, and fails if the canary
-                            gets no requests. Check Latency adds TTFT and needs a waitFor after the last
-                            setWeight. A slow TTFT does not count while the canary's hit rate is more
-                            than analysis.maxHitRateGapPoints below stable.
-                          enum:
-                          - Health
-                          - Latency
+                            Check names a preset of the controller chart or a check in analysis.checks.
+                            Overflow, and a canary that gets no requests, fail every check.
+                          minLength: 1
                           type: string
                         count:
                           default: 5
@@ -359,7 +383,30 @@ spec:
                             Timeout rolls back when there were too few samples that count. It starts
                             again when a hold restarts the step, and stops while the rollout is paused.
                           type: string
+                        warmUp:
+                          description: |-
+                            WarmUp bounds the wait for a warm canary cache before the first sample. It
+                            has no effect if no criterion of the check is cache-sensitive.
+                          properties:
+                            minHitRatePercent:
+                              description: |-
+                                MinHitRatePercent is the cache hit rate the canary must reach, relative to
+                                stable. 0 accepts any plateau.
+                              format: int32
+                              maximum: 100
+                              minimum: 0
+                              type: integer
+                            timeout:
+                              description: |-
+                                Timeout rolls back when the canary's cache hit rate has not reached a plateau
+                                that is high enough. It also bounds how long the samples may be held because
+                                of a low hit rate.
+                              type: string
+                          type: object
                       type: object
+                    pause:
+                      description: Pause waits this long, for example 10m.
+                      type: string
                     setWeight:
                       description: |-
                         SetWeight is the canary's percent of traffic. From one pod's share upwards,
@@ -369,39 +416,10 @@ spec:
                       maximum: 100
                       minimum: 0
                       type: integer
-                    waitFor:
-                      properties:
-                        check:
-                          default: Warm
-                          description: Check Warm waits until the canary's cache hit
-                            rate plateaus.
-                          enum:
-                          - Warm
-                          type: string
-                        interval:
-                          default: 15s
-                          type: string
-                        minHitRatePercent:
-                          default: 80
-                          description: |-
-                            MinHitRatePercent is the cache hit rate the canary must reach, relative to
-                            stable. Until then the rollout holds its share. 0 accepts any plateau.
-                          format: int32
-                          maximum: 100
-                          minimum: 0
-                          type: integer
-                        timeout:
-                          description: |-
-                            Timeout rolls back when the check has not become true. It also bounds how
-                            long a later analyze may hold because of a low hit rate.
-                          type: string
-                      required:
-                      - timeout
-                      type: object
                   type: object
                   x-kubernetes-validations:
-                  - message: exactly one of setWeight, waitFor, analyze is required
-                    rule: '[has(self.setWeight), has(self.waitFor), has(self.analyze)].exists_one(s,
+                  - message: exactly one of setWeight, pause, analyze is required
+                    rule: '[has(self.setWeight), has(self.pause), has(self.analyze)].exists_one(s,
                       s)'
                 maxItems: 50
                 minItems: 1
@@ -542,7 +560,7 @@ spec:
               hitRateGates:
                 description: |-
                   HitRateGates is Off if the metrics profile has no hit rate. Then nothing
-                  waits for a warm cache, and a slow TTFT always fails a sample.
+                  waits for a warm cache, and cache-sensitive criteria always fail a sample.
                 type: string
               message:
                 type: string

@@ -26,14 +26,11 @@ func TestSchemaFillsDefaults(t *testing.T) {
 	if timeout := spec.StableDisruption.Timeout; timeout.Hours() != 1 {
 		t.Errorf("stableDisruption.timeout = %s, want 1h", timeout.Duration)
 	}
-	if percent := spec.Steps[1].WaitFor.MinHitRatePercent; percent == nil || *percent != 80 {
-		t.Errorf("waitFor.minHitRatePercent = %v, want 80", percent)
+	if percent := spec.Steps[1].Analyze.WarmUp.MinHitRatePercent; percent != nil {
+		t.Errorf("analyze.warmUp.minHitRatePercent = %d, want none, because it would hide the default of the preset", *percent)
 	}
-	if timeout := spec.Steps[2].Analyze.Timeout; timeout.Hours() != 1 {
+	if timeout := spec.Steps[1].Analyze.Timeout; timeout.Hours() != 1 {
 		t.Errorf("analyze.timeout = %s, want 1h", timeout.Duration)
-	}
-	if percent := spec.Analysis.MaxTTFTP99IncreasePercent; percent == nil || *percent != 100 {
-		t.Errorf("maxTTFTP99IncreasePercent = %v, want 100", percent)
 	}
 	replacement := v1alpha1.Replacement{
 		MaxSurge: new(int32(1)), WarmUpTimeout: metav1.Duration{Duration: 10 * time.Minute},
@@ -54,12 +51,15 @@ func TestSchemaKeepsExplicitZeros(t *testing.T) {
 	namespace := testkube.NewNamespace(t, admin, "zeros")
 	canary := newCanary()
 	analysis := v1alpha1.Analysis{
-		MaxITLIncreasePercent: new(int32(0)), MaxTTFTIncreasePercent: new(int32(0)), MaxTTFTP99IncreasePercent: new(int32(0)), MaxErrorRateIncreasePercent: new(int32(0)),
 		MaxOverflowPercent: new(int32(0)), MaxHitRateGapPoints: new(int32(0)), WarmUpTolerancePercent: new(int32(0)),
+		Checks: map[string]v1alpha1.Check{"Latency": {
+			"ttftP99":   {MaxIncreasePercent: new(int32(0)), CacheSensitive: new(false), MinRequests: new(int32(0))},
+			"errorRate": {MaxIncreasePoints: new(int32(0))},
+		}},
 	}
 	canary.Spec.Analysis = analysis
-	canary.Spec.Steps[1].WaitFor.MinHitRatePercent = new(int32(0))
-	canary.Spec.Steps[2].Analyze.FailureLimit = new(int32(0))
+	canary.Spec.Steps[1].Analyze.WarmUp.MinHitRatePercent = new(int32(0))
+	canary.Spec.Steps[1].Analyze.FailureLimit = new(int32(0))
 	canary.Spec.Replacement.MaxSurge = new(int32(0))
 	canary.Spec.StableDisruption.MinHitRatePercent = new(int32(0))
 	namespace.Create(canary)
@@ -69,10 +69,10 @@ func TestSchemaKeepsExplicitZeros(t *testing.T) {
 	if !reflect.DeepEqual(spec.Analysis, analysis) {
 		t.Errorf("analysis limits = %+v, want zeros", spec.Analysis)
 	}
-	if percent := spec.Steps[1].WaitFor.MinHitRatePercent; percent == nil || *percent != 0 {
-		t.Errorf("waitFor.minHitRatePercent = %v, want 0", percent)
+	if percent := spec.Steps[1].Analyze.WarmUp.MinHitRatePercent; percent == nil || *percent != 0 {
+		t.Errorf("warmUp.minHitRatePercent = %v, want 0", percent)
 	}
-	if limit := spec.Steps[2].Analyze.FailureLimit; limit == nil || *limit != 0 {
+	if limit := spec.Steps[1].Analyze.FailureLimit; limit == nil || *limit != 0 {
 		t.Errorf("failureLimit = %v, want 0", limit)
 	}
 	if surge := spec.Replacement.MaxSurge; surge == nil || *surge != 0 {
@@ -91,11 +91,14 @@ func TestSchemaRejectsInvalidSpecs(t *testing.T) {
 		change func(*v1alpha1.InferenceCanarySpec)
 		want   string
 	}{
-		"two_actions_in_a_step": {func(s *v1alpha1.InferenceCanarySpec) { s.Steps[0].WaitFor = s.Steps[1].WaitFor }, "exactly one of"},
+		"two_actions_in_a_step": {func(s *v1alpha1.InferenceCanarySpec) { s.Steps[0].Pause = &metav1.Duration{Duration: time.Minute} }, "exactly one of"},
 		"surge_above_1":         {func(s *v1alpha1.InferenceCanarySpec) { s.Replacement.MaxSurge = new(int32(2)) }, "less than or equal to 1"},
 		"weight_above_100":      {func(s *v1alpha1.InferenceCanarySpec) { s.Steps[0].SetWeight = &percent }, "less than or equal to 100"},
-		"equal_classes":         {func(s *v1alpha1.InferenceCanarySpec) { s.ClassLabel.Old = "stable" }, "must be distinct"},
-		"no_steps":              {func(s *v1alpha1.InferenceCanarySpec) { s.Steps = nil }, "spec.steps"},
+		"quantile_of_1": {func(s *v1alpha1.InferenceCanarySpec) {
+			s.Analysis.Checks = map[string]v1alpha1.Check{"Health": {"itlP95": {Quantile: new(1.0)}}}
+		}, "should be less than 1"},
+		"equal_classes": {func(s *v1alpha1.InferenceCanarySpec) { s.ClassLabel.Old = "stable" }, "must be distinct"},
+		"no_steps":      {func(s *v1alpha1.InferenceCanarySpec) { s.Steps = nil }, "spec.steps"},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {

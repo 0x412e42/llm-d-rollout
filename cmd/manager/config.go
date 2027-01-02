@@ -16,6 +16,7 @@ type config struct {
 	namespace      string
 	prometheusURL  string
 	profilesPath   string
+	presetsPath    string
 	metricsAddress string
 	probeAddress   string
 	leaderElection bool
@@ -27,6 +28,7 @@ func parseFlags() config {
 	flag.StringVar(&c.namespace, "namespace", os.Getenv("POD_NAMESPACE"), "Namespace to watch.")
 	flag.StringVar(&c.prometheusURL, "prometheus-url", "", "Prometheus base URL.")
 	flag.StringVar(&c.profilesPath, "metrics-profiles", "", "File with the metrics profiles.")
+	flag.StringVar(&c.presetsPath, "analysis-presets", "", "File with the analysis presets.")
 	flag.StringVar(&c.metricsAddress, "metrics-bind-address", ":8080", "Metrics listen address.")
 	flag.StringVar(&c.probeAddress, "health-probe-bind-address", ":8081", "Health probe listen address.")
 	flag.BoolVar(&c.leaderElection, "leader-elect", true, "Elect a leader among replicas.")
@@ -36,7 +38,8 @@ func parseFlags() config {
 }
 
 func (c config) validate() error {
-	return errors.Join(validateNamespace(c.namespace), validatePrometheusURL(c.prometheusURL), validateProfilesPath(c.profilesPath))
+	return errors.Join(validateNamespace(c.namespace), validatePrometheusURL(c.prometheusURL),
+		validatePath("--metrics-profiles", c.profilesPath), validatePath("--analysis-presets", c.presetsPath))
 }
 
 func validateNamespace(namespace string) error {
@@ -49,9 +52,9 @@ func validateNamespace(namespace string) error {
 	return nil
 }
 
-func validateProfilesPath(path string) error {
+func validatePath(option, path string) error {
 	if path == "" {
-		return errors.New("--metrics-profiles is required")
+		return fmt.Errorf("%s is required", option)
 	}
 	return nil
 }

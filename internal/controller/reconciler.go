@@ -44,6 +44,7 @@ type Reconciler struct {
 	Uncached   client.Reader
 	Prometheus prom.Client
 	Profiles   prom.Profiles
+	Presets    Presets
 	Recorder   events.EventRecorder
 	Now        func() time.Time
 }
@@ -102,7 +103,7 @@ func (r *Reconciler) tick(ctx context.Context, canary *v1alpha1.InferenceCanary)
 	if err != nil {
 		return rollout.Outcome{State: state}, err
 	}
-	return machine.Tick(ctx, toSpec(canary.Spec, r.Profiles), state)
+	return machine.Tick(ctx, toSpec(canary.Spec, r.Profiles, r.Presets), state)
 }
 
 func (r *Reconciler) machine(ctx context.Context, canary *v1alpha1.InferenceCanary) (rollout.Machine, error) {

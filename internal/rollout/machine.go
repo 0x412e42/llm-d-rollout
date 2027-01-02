@@ -289,7 +289,7 @@ func (t *tick) idle(ctx context.Context) error {
 }
 
 func (t *tick) startWithMetrics(ctx context.Context, stable, canary Deployment) {
-	if err := t.Metrics.Check(ctx, stable.subject(), t.spec.Window); err != nil {
+	if err := t.Metrics.Check(ctx, stable.subject(), t.spec.signals(), t.spec.Window); err != nil {
 		t.out.MetricsCheck = &MetricsCheck{Problem: err.Error()}
 		t.out.Message = "the rollout waits for metrics: " + err.Error()
 		return

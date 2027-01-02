@@ -38,7 +38,7 @@ func (t *tick) detectRouterRestart() {
 // waitForWarmRouter holds the current check: until the router has learned again
 // which pod caches what, requests miss the cache on both versions.
 func (t *tick) waitForWarmRouter(ctx context.Context) error {
-	since := slices.MaxFunc([]time.Time{t.state.RouterRestartedAt, t.state.AckedAt, t.state.StableSince}, time.Time.Compare)
+	since := latest(t.state.RouterRestartedAt, t.state.AckedAt, t.state.StableSince)
 	deadline := since.Add(t.spec.DisruptionTimeout)
 	if !t.now.Before(deadline) {
 		t.rollBack(CauseRouterWarmUpFailed, fmt.Sprintf("hit rates did not settle within %s after the router restarted", t.spec.DisruptionTimeout))
@@ -53,11 +53,7 @@ func (t *tick) waitForWarmRouter(ctx context.Context) error {
 }
 
 func (t *tick) hitRatesSettled(ctx context.Context) (bool, error) {
-	serving := []*Revision{t.state.Canary}
-	if t.state.layout().share() < 1 {
-		serving = append(serving, t.state.Stable)
-	}
-	for _, revision := range serving {
+	for _, revision := range []*Revision{t.state.Canary, t.state.Stable} {
 		_, settled, err := t.settledHitRate(ctx, t.snapshot.Deployments[revision.Deployment].subject())
 		if err != nil || !settled {
 			return false, err

@@ -40,7 +40,6 @@ stableReplicas: 4
 steps:
   - setWeight: 10
   - analyze: {check: Health, interval: 30s, count: 3}
-  - waitFor: {timeout: 15m}
   - analyze: {check: Latency, interval: 30s, count: 5}
   - setWeight: 50
   - analyze: {check: Latency, interval: 30s, count: 5}

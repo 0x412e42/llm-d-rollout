@@ -9,9 +9,9 @@ import (
 
 func TestRolloutStartsOnlyWithEverySignal(t *testing.T) {
 	r := &run{pool: newPool(t), spec: testSpec()}
-	r.pool.checkErr = errors.New("no data for ttftP50")
+	r.pool.checkErr = errors.New("no data for ttft p50")
 	r.until(func(State) bool { return r.last.MetricsCheck != nil })
-	if r.state.Phase != PhaseStable || r.state.Canary != nil || r.last.MetricsCheck.Problem != "no data for ttftP50" {
+	if r.state.Phase != PhaseStable || r.state.Canary != nil || r.last.MetricsCheck.Problem != "no data for ttft p50" {
 		t.Errorf("state = %+v, check %+v; want no rollout and the missing signal", r.state, r.last.MetricsCheck)
 	}
 	r.pool.checkErr = nil
@@ -36,14 +36,14 @@ func TestUnknownProfileHoldsTheRolloutButNotItsAbort(t *testing.T) {
 func TestWithoutHitRateNothingWaitsForAWarmCache(t *testing.T) {
 	r := &run{pool: newPool(t), spec: testSpec()}
 	r.spec.Profile.HitRate, r.pool.noHitRate = false, true
-	r.spec.Steps = slices.DeleteFunc(r.spec.Steps, func(s Step) bool { return s.Analyze != nil && s.Analyze.Check == CheckLatency })
+	r.spec.Checks["Latency"] = Check{{Name: "itlP95", Signal: tokenP95, MaxIncreasePercent: new(20), CacheSensitive: true}}
 	r.until(func(s State) bool { return s.Step == 1 })
 	r.pool.restart(&r.pool.deployments["v1"].Pods[0])
 	r.pool.restartRouter()
 	r.until(promoted)
-	// The start, the stable pod, the router, two replacements, and two waitFor steps.
-	if n := countOf(r.events, "WarmUpSkipped"); n != 7 {
-		t.Errorf("WarmUpSkipped reported %d times, want 7; events %v", n, r.events)
+	// The start, the stable pod, the router, a replacement, and two analyze steps.
+	if n := countOf(r.events, "WarmUpSkipped"); n != 6 {
+		t.Errorf("WarmUpSkipped reported %d times, want 6; events %v", n, r.events)
 	}
 	if slices.Contains(r.events, "CanaryWarm") || slices.Contains(r.events, "StableWarm") || slices.Contains(r.events, "RouterWarm") {
 		t.Errorf("events = %v, want no claim about a warm cache", r.events)

@@ -3,8 +3,8 @@ package profiles
 
 import (
 	"context"
-	"encoding/json"
 	"flag"
+	"fmt"
 	"maps"
 	"os"
 	"reflect"
@@ -18,6 +18,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"llm-d-rollout/internal/adapter/prom"
+	"llm-d-rollout/internal/controller"
 	"llm-d-rollout/internal/rollout"
 	"llm-d-rollout/test/internal/testkube"
 	"llm-d-rollout/test/internal/testprom"
@@ -33,6 +34,14 @@ var (
 
 	stable = rollout.Subject{Version: "1", Pods: []string{"model-v1.0-a", "model-v1.0-b"}}
 	canary = rollout.Subject{Version: "2", Pods: []string{"model-v2.0-a"}}
+
+	requests      = rollout.Signal{Name: prom.Requests}
+	errorRate     = rollout.Signal{Name: prom.ErrorRate}
+	hitRate       = rollout.Signal{Name: prom.HitRate}
+	tokenP95      = rollout.Signal{Name: "itl", Quantile: 0.95}
+	firstTokenP50 = rollout.Signal{Name: "ttft", Quantile: 0.5}
+	firstTokenP99 = rollout.Signal{Name: "ttft", Quantile: 0.99}
+	signals       = []rollout.Signal{requests, errorRate, hitRate, tokenP95, firstTokenP50, firstTokenP99}
 )
 
 type fixtures struct {
@@ -76,20 +85,39 @@ func TestProfilesReadTheSameSignals(t *testing.T) {
 			}
 			analysis := newAnalysis(t, profile, answers)
 
-			if err := analysis.Check(t.Context(), stable, window); err != nil {
+			if err := analysis.Check(t.Context(), stable, signals, window); err != nil {
 				t.Errorf("Check() = %v", err)
 			}
-			got, err := analysis.Compare(t.Context(), stable, canary, window)
+			got, err := analysis.Compare(t.Context(), stable, canary, signals, window)
 			if err != nil {
 				t.Fatal(err)
 			}
 			want := rollout.Comparison{
-				Stable: rollout.Stats{Requests: 900, HitRate: new(0.9), ITL: new(0.02), TTFT: new(0.1), TTFTP99: new(0.8)},
-				Canary: rollout.Stats{Requests: 100, ErrorRate: 0.25, HitRate: new(0.85), ITL: new(0.03), TTFT: new(0.2), TTFTP99: new(1.5)},
-				Drawn:  1000, ObservedShare: 0.1,
+				Stable: rollout.Stats{Requests: 900, HitRate: new(0.9), Signals: map[rollout.Signal]*float64{
+					requests: new(900.0), errorRate: new(0.0), hitRate: new(0.9), tokenP95: new(0.02), firstTokenP50: new(0.1), firstTokenP99: new(0.8),
+				}},
+				Canary: rollout.Stats{Requests: 100, HitRate: new(0.85), Signals: map[rollout.Signal]*float64{
+					requests: new(80.0), errorRate: new(0.25), hitRate: new(0.85), tokenP95: new(0.03), firstTokenP50: new(0.2), firstTokenP99: new(1.5),
+				}},
+				Drawn: 1000, ObservedShare: 0.1,
 			}
 			if !reflect.DeepEqual(got, want) {
-				t.Errorf("Compare():\n got %s\nwant %s", describe(t, got), describe(t, want))
+				t.Errorf("Compare():\n got %s\nwant %s", describe(got), describe(want))
+			}
+		})
+	}
+}
+
+func TestPresetsFitEveryShippedProfile(t *testing.T) {
+	_, presets := testkube.AnalysisFiles(t)
+	for name, profile := range chartProfiles(t) {
+		t.Run(name, func(t *testing.T) {
+			parsed, err := controller.ParsePresets(presets, prom.Profiles{name: profile})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if names := slices.Sorted(maps.Keys(parsed)); !slices.Equal(names, []string{"Health", "Latency"}) {
+				t.Errorf("the chart has the presets %v", names)
 			}
 		})
 	}
@@ -97,9 +125,9 @@ func TestProfilesReadTheSameSignals(t *testing.T) {
 
 func TestValuesOverrideSingleSignals(t *testing.T) {
 	shipped := render(t, chartProfiles(t)["vllm"], stable)
-	profile := chartProfiles(t, "--set-string=metricsProfiles.vllm.itlP95=custom", "--set=metricsProfiles.vllm.hitRate=null")["vllm"]
+	profile := chartProfiles(t, "--set-string=metricsProfiles.vllm.errorRate=custom", "--set=metricsProfiles.vllm.hitRate=null")["vllm"]
 	want := maps.Clone(shipped)
-	want[prom.ITLP95] = "custom"
+	want[prom.ErrorRate] = "custom"
 	delete(want, prom.HitRate)
 	if got := render(t, profile, stable); !reflect.DeepEqual(got, want) {
 		t.Errorf("queries = %q, want %q", got, want)
@@ -108,7 +136,8 @@ func TestValuesOverrideSingleSignals(t *testing.T) {
 
 func chartProfiles(t *testing.T, arguments ...string) prom.Profiles {
 	t.Helper()
-	profiles, err := prom.ParseProfiles(testkube.MetricsProfiles(t, arguments...))
+	content, _ := testkube.AnalysisFiles(t, arguments...)
+	profiles, err := prom.ParseProfiles(content)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,12 +150,15 @@ func chartProfiles(t *testing.T, arguments ...string) prom.Profiles {
 func render(t *testing.T, profile prom.Profile, subject rollout.Subject) map[string]string {
 	t.Helper()
 	queries := map[string]string{}
-	for signal := range profile {
+	for _, signal := range signals {
+		if !profile.Defines(signal.Name) {
+			continue
+		}
 		query, err := profile.Render(signal, namespace, subject.Pods, window)
 		if err != nil {
 			t.Fatal(err)
 		}
-		queries[signal] = query
+		queries[signal.String()] = query
 	}
 	return queries
 }
@@ -168,11 +200,13 @@ func newAnalysis(t *testing.T, profile prom.Profile, answers map[string]float64)
 	}
 }
 
-func describe(t *testing.T, value any) string {
-	t.Helper()
-	content, err := json.Marshal(value)
-	if err != nil {
-		t.Fatal(err)
+func describe(comparison rollout.Comparison) string {
+	values := func(stats rollout.Stats) map[rollout.Signal]float64 {
+		read := map[rollout.Signal]float64{}
+		for signal, value := range stats.Signals {
+			read[signal] = *value
+		}
+		return read
 	}
-	return string(content)
+	return fmt.Sprintf("%+v, stable %v, canary %v", comparison, values(comparison.Stable), values(comparison.Canary))
 }

@@ -1,7 +1,9 @@
 package controller
 
 import (
+	"maps"
 	"math"
+	"slices"
 	"strconv"
 	"time"
 
@@ -13,73 +15,104 @@ import (
 	"llm-d-rollout/internal/rollout"
 )
 
-func toSpec(in v1alpha1.InferenceCanarySpec, profiles prom.Profiles) rollout.Spec {
+func toSpec(in v1alpha1.InferenceCanarySpec, profiles prom.Profiles, presets Presets) rollout.Spec {
 	spec := rollout.Spec{
 		CanaryDeployment: in.Canary.DeploymentRef.Name,
 		StableReplicas:   int(in.StableReplicas),
 		Replacement: rollout.Replacement{
 			MaxSurge:      int(ptr.Deref(in.Replacement.MaxSurge, 0)),
 			WarmUpTimeout: in.Replacement.WarmUpTimeout.Duration,
-			HealthCheck:   toAnalyze(string(rollout.CheckHealth), in.Replacement.HealthCheck),
+			HealthCheck:   toAnalyze(healthCheck, v1alpha1.WarmUp{Timeout: in.Replacement.WarmUpTimeout}, in.Replacement.HealthCheck),
 		},
 		ProgressTimeout:   in.ProgressTimeout.Duration,
 		DisruptionTimeout: in.StableDisruption.Timeout.Duration,
 		Window:            in.Analysis.Window.Duration,
 		Profile:           toMetricsProfile(in.Metrics.Profile, profiles),
+		Checks:            toChecks(in, presets),
 		Limits: rollout.Limits{
-			ITLIncreasePercent:       int(ptr.Deref(in.Analysis.MaxITLIncreasePercent, 0)),
-			TTFTIncreasePercent:      int(ptr.Deref(in.Analysis.MaxTTFTIncreasePercent, 0)),
-			TTFTP99IncreasePercent:   int(ptr.Deref(in.Analysis.MaxTTFTP99IncreasePercent, 0)),
-			ErrorRateIncreasePercent: int(ptr.Deref(in.Analysis.MaxErrorRateIncreasePercent, 0)),
-			OverflowPercent:          int(ptr.Deref(in.Analysis.MaxOverflowPercent, 0)),
-			HitRateGapPoints:         int(ptr.Deref(in.Analysis.MaxHitRateGapPoints, 0)),
-			WarmUpTolerancePercent:   int(ptr.Deref(in.Analysis.WarmUpTolerancePercent, 0)),
-			MinHitRatePercent:        int(ptr.Deref(in.StableDisruption.MinHitRatePercent, 0)),
-			MinRequests:              int(in.Analysis.MinRequests),
+			OverflowPercent:        int(ptr.Deref(in.Analysis.MaxOverflowPercent, 0)),
+			HitRateGapPoints:       int(ptr.Deref(in.Analysis.MaxHitRateGapPoints, 0)),
+			WarmUpTolerancePercent: int(ptr.Deref(in.Analysis.WarmUpTolerancePercent, 0)),
+			MinHitRatePercent:      int(ptr.Deref(in.StableDisruption.MinHitRatePercent, 0)),
+			MinRequests:            int(in.Analysis.MinRequests),
 		},
-		Paused: in.Paused,
-		Abort:  in.Abort,
-	}
-	if in.Promotion.KeepHistory != nil {
-		keep := int(*in.Promotion.KeepHistory)
-		spec.KeepHistory = &keep
+		KeepHistory: toInt(in.Promotion.KeepHistory),
+		Paused:      in.Paused,
+		Abort:       in.Abort,
 	}
 	for _, step := range in.Steps {
-		spec.Steps = append(spec.Steps, toStep(step))
+		spec.Steps = append(spec.Steps, toStep(step, presets))
 	}
 	return spec
 }
 
 func toMetricsProfile(name string, profiles prom.Profiles) rollout.MetricsProfile {
 	profile, known := profiles[name]
-	return rollout.MetricsProfile{Name: name, Known: known, HitRate: profile.Defines(prom.HitRate)}
+	return rollout.MetricsProfile{Name: name, Known: known, HitRate: profile.Defines(prom.HitRate), Signals: profile.Signals()}
 }
 
-func toStep(in v1alpha1.Step) rollout.Step {
+func toStep(in v1alpha1.Step, presets Presets) rollout.Step {
 	switch {
 	case in.SetWeight != nil:
 		return rollout.Step{SetWeight: new(int(*in.SetWeight))}
-	case in.WaitFor != nil:
-		return rollout.Step{WarmUp: &rollout.WarmUp{
-			Interval:          in.WaitFor.Interval.Duration,
-			Timeout:           in.WaitFor.Timeout.Duration,
-			MinHitRatePercent: int(ptr.Deref(in.WaitFor.MinHitRatePercent, 0)),
-		}}
+	case in.Pause != nil:
+		return rollout.Step{Pause: &in.Pause.Duration}
 	case in.Analyze != nil:
-		return rollout.Step{Analyze: new(toAnalyze(in.Analyze.Check, in.Analyze.Sampling))}
+		warmUp := mergeWarmUp(presets.resolve(in.Analyze.Check, nil).WarmUp, in.Analyze.WarmUp)
+		return rollout.Step{Analyze: new(toAnalyze(in.Analyze.Check, warmUp, in.Analyze.Sampling))}
 	default:
 		return rollout.Step{}
 	}
 }
 
-func toAnalyze(check string, in v1alpha1.Sampling) rollout.Analyze {
+func toAnalyze(check string, warmUp v1alpha1.WarmUp, in v1alpha1.Sampling) rollout.Analyze {
 	return rollout.Analyze{
-		Check:        rollout.Check(check),
+		Check:        check,
+		WarmUp:       rollout.WarmUp{Timeout: warmUp.Timeout.Duration, MinHitRatePercent: toInt(warmUp.MinHitRatePercent)},
 		Interval:     in.Interval.Duration,
 		Count:        int(in.Count),
 		FailureLimit: int(ptr.Deref(in.FailureLimit, 0)),
 		Timeout:      in.Timeout.Duration,
 	}
+}
+
+// toChecks includes the unused checks of the resource, so that mistakes in them
+// are reported.
+func toChecks(in v1alpha1.InferenceCanarySpec, presets Presets) map[string]rollout.Check {
+	names := append(slices.Collect(maps.Keys(in.Analysis.Checks)), healthCheck)
+	for _, step := range in.Steps {
+		if step.Analyze != nil {
+			names = append(names, step.Analyze.Check)
+		}
+	}
+	checks := map[string]rollout.Check{}
+	for _, name := range names {
+		checks[name] = toCheck(presets.resolve(name, in.Analysis.Checks).Criteria)
+	}
+	return checks
+}
+
+func toCheck(in v1alpha1.Check) rollout.Check {
+	var check rollout.Check
+	for _, name := range slices.Sorted(maps.Keys(in)) {
+		criterion := in[name]
+		check = append(check, rollout.Criterion{
+			Name:               name,
+			Signal:             rollout.Signal{Name: criterion.Signal, Quantile: ptr.Deref(criterion.Quantile, 0)},
+			MaxIncreasePercent: toInt(criterion.MaxIncreasePercent),
+			MaxIncreasePoints:  toInt(criterion.MaxIncreasePoints),
+			CacheSensitive:     ptr.Deref(criterion.CacheSensitive, false),
+			MinRequests:        int(ptr.Deref(criterion.MinRequests, 0)),
+		})
+	}
+	return check
+}
+
+func toInt(in *int32) *int {
+	if in == nil {
+		return nil
+	}
+	return new(int(*in))
 }
 
 func toClassValues(in v1alpha1.ClassLabel) map[rollout.Class]string {

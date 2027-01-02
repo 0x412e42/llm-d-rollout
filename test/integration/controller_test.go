@@ -20,6 +20,7 @@ type controller struct {
 	pool       *pool
 	kubeconfig string
 	profiles   string
+	presets    string
 	logs       *safeBuffer
 	command    *exec.Cmd
 }
@@ -36,12 +37,16 @@ func startController(t *testing.T, p *pool) *controller {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := &controller{t: t, pool: p, kubeconfig: filepath.Join(t.TempDir(), "kubeconfig"), profiles: filepath.Join(t.TempDir(), "profiles"), logs: &safeBuffer{}}
-	if err := os.WriteFile(c.kubeconfig, content, 0o600); err != nil {
-		t.Fatal(err)
+	directory := t.TempDir()
+	c := &controller{
+		t: t, pool: p, logs: &safeBuffer{}, kubeconfig: filepath.Join(directory, "kubeconfig"),
+		profiles: filepath.Join(directory, "profiles"), presets: filepath.Join(directory, "presets"),
 	}
-	if err := os.WriteFile(c.profiles, testkube.MetricsProfiles(t), 0o600); err != nil {
-		t.Fatal(err)
+	profiles, presets := testkube.AnalysisFiles(t)
+	for path, content := range map[string][]byte{c.kubeconfig: content, c.profiles: profiles, c.presets: presets} {
+		if err := os.WriteFile(path, content, 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	c.start()
 	t.Cleanup(func() {
@@ -68,7 +73,7 @@ func addUser(name string) (*envtest.AuthenticatedUser, error) {
 func (c *controller) start() {
 	c.t.Helper()
 	c.command = exec.Command(manager, "--namespace="+c.pool.Name, "--prometheus-url="+c.pool.metrics.URL, "--metrics-profiles="+c.profiles,
-		"--metrics-bind-address=0", "--health-probe-bind-address=0")
+		"--analysis-presets="+c.presets, "--metrics-bind-address=0", "--health-probe-bind-address=0")
 	c.command.Env = append(os.Environ(), "KUBECONFIG="+c.kubeconfig)
 	c.command.Stdout, c.command.Stderr = c.logs, c.logs
 	if err := c.command.Start(); err != nil {

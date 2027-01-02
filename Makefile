@@ -9,7 +9,7 @@ ROUTER_CHART ?= ../llm-d-router/config/charts/llm-d-router-standalone
 .PHONY: generate build test verify-chart image e2e e2e-router
 
 generate:
-	$(CONTROLLER_GEN) object paths=./api/... crd paths=./api/... output:crd:dir=$(CHART)/crds
+	$(CONTROLLER_GEN) object paths=./api/... crd:allowDangerousTypes=true paths=./api/... output:crd:dir=$(CHART)/crds
 
 build: generate
 	CGO_ENABLED=0 go build -trimpath -ldflags=-s -o bin/manager ./cmd/manager
