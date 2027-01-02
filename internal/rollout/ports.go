@@ -5,6 +5,8 @@ package rollout
 import (
 	"context"
 	"time"
+
+	"llm-d-rollout/internal/rollout/judge"
 )
 
 type TrafficRouter interface {
@@ -21,10 +23,10 @@ type TrafficRouter interface {
 type Metrics interface {
 	// Check reads the signals, the requests, and the hit rate once. The error names
 	// those that fail or have no data.
-	Check(ctx context.Context, subject Subject, signals []Signal, window time.Duration) error
-	Compare(ctx context.Context, stable, canary Subject, signals []Signal, window time.Duration) (Comparison, error)
+	Check(ctx context.Context, subject Subject, signals []judge.Signal, window time.Duration) error
+	Compare(ctx context.Context, stable, canary Subject, signals []judge.Signal, window time.Duration) (judge.Comparison, error)
 	// Warm returns the cache hit rate over consecutive windows, oldest first.
-	Warm(ctx context.Context, subject Subject, window time.Duration, windows int) ([]CacheSample, error)
+	Warm(ctx context.Context, subject Subject, window time.Duration, windows int) ([]judge.CacheSample, error)
 }
 
 type Workload interface {
@@ -42,31 +44,6 @@ type Workload interface {
 type Subject struct {
 	Version string
 	Pods    []string
-}
-
-type Comparison struct {
-	Stable Stats
-	Canary Stats
-	// Drawn counts the requests for which the router chose a version.
-	Drawn float64
-	// ObservedShare is the canary's fraction of Drawn, before overflow.
-	ObservedShare float64
-	// OverflowRate is the fraction of canary requests sent to another version
-	// because the canary was full.
-	OverflowRate float64
-}
-
-// Stats holds nil for a hit rate or signal without observations.
-type Stats struct {
-	Requests float64
-	HitRate  *float64
-	Signals  map[Signal]*float64
-}
-
-// CacheSample holds a nil HitRate when the window has no observations.
-type CacheSample struct {
-	Requests float64
-	HitRate  *float64
 }
 
 type Class string

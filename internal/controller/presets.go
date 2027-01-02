@@ -65,7 +65,7 @@ func (p Presets) validate(name string, profiles prom.Profiles) error {
 	check := toCheck(p.resolve(name, nil).Criteria)
 	var misfits []error
 	for _, profile := range slices.Sorted(maps.Keys(profiles)) {
-		err := check.Validate(toMetricsProfile(profile, profiles))
+		err := check.Validate(profile, profiles[profile].Signals())
 		if err == nil {
 			return nil
 		}

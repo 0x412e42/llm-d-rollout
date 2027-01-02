@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"time"
+
+	"llm-d-rollout/internal/rollout/layout"
 )
 
 func (t *tick) rollBack(cause RollbackCause, message string) {
@@ -50,7 +52,7 @@ func (t *tick) onlyCanaryServes() bool {
 }
 
 func (t *tick) withdrawTraffic() {
-	t.state.Split = SplitPercent
+	t.state.Split = layout.SplitPercent
 	t.state.AppliedPercent = 0
 	t.state.StepStartedAt = t.now
 }
@@ -86,10 +88,10 @@ func (t *tick) returnPods(ctx context.Context) error {
 		return nil
 	}
 	current := t.state.layout()
-	if confirmed, err := t.confirmShare(ctx, current.share()); !confirmed {
+	if confirmed, err := t.confirmShare(ctx, current.Share()); !confirmed {
 		return err
 	}
-	t.change(current, current.next(t.spec.layoutFor(0), t.spec.maxPods()))
+	t.change(current, current.Next(t.spec.pool().LayoutFor(0), t.spec.pool().MaxPods()))
 	return nil
 }
 
@@ -121,7 +123,7 @@ func (t *tick) confirmShare(ctx context.Context, share float64) (bool, error) {
 	case err != nil:
 		return false, fmt.Errorf("verify rollback: %w", err)
 	default:
-		t.wait("the router to apply a canary share of " + formatShare(share))
+		t.wait("the router to apply a canary share of " + layout.FormatShare(share))
 		return false, nil
 	}
 }

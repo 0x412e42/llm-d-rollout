@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"llm-d-rollout/internal/rollout/judge"
 )
 
 const (
@@ -264,11 +266,11 @@ func (p *pool) restartRouter() {
 	p.routerColdSince = p.now
 }
 
-func (p *pool) Check(context.Context, Subject, []Signal, time.Duration) error {
+func (p *pool) Check(context.Context, Subject, []judge.Signal, time.Duration) error {
 	return p.checkErr
 }
 
-func (p *pool) Compare(_ context.Context, stable, canary Subject, _ []Signal, _ time.Duration) (Comparison, error) {
+func (p *pool) Compare(_ context.Context, stable, canary Subject, _ []judge.Signal, _ time.Duration) (judge.Comparison, error) {
 	if p.loaded != p.written && !p.loaded.byPods && !p.written.byPods {
 		p.t.Error("analysis ran before the router loaded the share")
 	}
@@ -277,13 +279,13 @@ func (p *pool) Compare(_ context.Context, stable, canary Subject, _ []Signal, _ 
 	if p.now.Sub(p.writtenAt) > warmUpTime && p.now.Sub(p.routerColdSince) > warmUpTime {
 		canaryTTFT = p.canaryTTFT
 	}
-	stats := func(subject Subject, errors, itl, ttft float64) Stats {
-		return Stats{
+	stats := func(subject Subject, errors, itl, ttft float64) judge.Stats {
+		return judge.Stats{
 			Requests: p.requests, HitRate: p.observedHitRate(p.averageHitRate(subject, p.now)),
-			Signals: map[Signal]*float64{errorRate: &errors, tokenP95: &itl, firstTokenP50: &ttft, firstTokenP99: &ttft},
+			Signals: map[judge.Signal]*float64{errorRate: &errors, tokenP95: &itl, firstTokenP50: &ttft, firstTokenP99: &ttft},
 		}
 	}
-	return Comparison{
+	return judge.Comparison{
 		Stable:        stats(stable, 0, 0.01, 0.1),
 		Canary:        stats(canary, p.canaryErrors, p.canaryITL, canaryTTFT),
 		Drawn:         10 * p.requests,
@@ -292,19 +294,19 @@ func (p *pool) Compare(_ context.Context, stable, canary Subject, _ []Signal, _ 
 	}, nil
 }
 
-func (p *pool) Warm(_ context.Context, subject Subject, window time.Duration, windows int) ([]CacheSample, error) {
+func (p *pool) Warm(_ context.Context, subject Subject, window time.Duration, windows int) ([]judge.CacheSample, error) {
 	requests := p.requests
 	if p.share("v"+subject.Version) == 0 {
 		requests = 0
 	}
-	samples := make([]CacheSample, windows)
+	samples := make([]judge.CacheSample, windows)
 	for i := range samples {
 		at := p.now.Add(-time.Duration(windows-1-i) * window)
 		rate := p.averageHitRate(subject, at)
 		if p.neverWarm {
 			rate = float64(i%2) * 0.5
 		}
-		samples[i] = CacheSample{Requests: requests, HitRate: p.observedHitRate(rate)}
+		samples[i] = judge.CacheSample{Requests: requests, HitRate: p.observedHitRate(rate)}
 	}
 	return samples, nil
 }
@@ -346,23 +348,23 @@ func (p *pool) hitRate(pod string, at time.Time) float64 {
 }
 
 var (
-	errorRate     = Signal{Name: "errorRate"}
-	tokenP95      = Signal{Name: "itl", Quantile: 0.95}
-	firstTokenP50 = Signal{Name: "ttft", Quantile: 0.5}
-	firstTokenP99 = Signal{Name: "ttft", Quantile: 0.99}
+	errorRate     = judge.Signal{Name: "errorRate"}
+	tokenP95      = judge.Signal{Name: "itl", Quantile: 0.95}
+	firstTokenP50 = judge.Signal{Name: "ttft", Quantile: 0.5}
+	firstTokenP99 = judge.Signal{Name: "ttft", Quantile: 0.99}
 )
 
 // testChecks are the presets of the chart.
-func testChecks() map[string]Check {
-	health := Check{
+func testChecks() map[string]judge.Check {
+	health := judge.Check{
 		{Name: "errorRate", Signal: errorRate, MaxIncreasePoints: new(5)},
 		{Name: "itlP95", Signal: tokenP95, MaxIncreasePercent: new(20)},
 	}
 	latency := append(slices.Clone(health),
-		Criterion{Name: "ttftP50", Signal: firstTokenP50, MaxIncreasePercent: new(20), CacheSensitive: true},
-		Criterion{Name: "ttftP99", Signal: firstTokenP99, MaxIncreasePercent: new(100), CacheSensitive: true, MinRequests: 200},
+		judge.Criterion{Name: "ttftP50", Signal: firstTokenP50, MaxIncreasePercent: new(20), CacheSensitive: true},
+		judge.Criterion{Name: "ttftP99", Signal: firstTokenP99, MaxIncreasePercent: new(100), CacheSensitive: true, MinRequests: 200},
 	)
-	return map[string]Check{"Health": health, "Latency": latency}
+	return map[string]judge.Check{"Health": health, "Latency": latency}
 }
 
 func testSpec() Spec {
@@ -388,7 +390,7 @@ func testSpec() Spec {
 			Name: "engine", Known: true, HitRate: true, Signals: map[string]bool{"errorRate": false, "itl": true, "ttft": true},
 		},
 		Checks: testChecks(),
-		Limits: Limits{
+		Limits: judge.Limits{
 			OverflowPercent: 5, WarmUpTolerancePercent: 5, MinRequests: 20,
 			MinHitRatePercent: 80, HitRateGapPoints: 3,
 		},

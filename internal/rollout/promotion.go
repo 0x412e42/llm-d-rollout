@@ -4,10 +4,12 @@ import (
 	"context"
 	"fmt"
 	"slices"
+
+	"llm-d-rollout/internal/rollout/layout"
 )
 
 func (t *tick) promote(ctx context.Context) error {
-	done, err := t.moveTo(ctx, t.spec.layoutFor(100))
+	done, err := t.moveTo(ctx, t.spec.pool().LayoutFor(100))
 	if !done || err != nil {
 		return err
 	}
@@ -16,7 +18,7 @@ func (t *tick) promote(ctx context.Context) error {
 	t.state.Stable = t.state.Canary
 	t.state.Canary = nil
 	t.resolve()
-	t.state.setLayout(layout{split: SplitPercent, stable: t.state.CanaryReplicas})
+	t.state.setLayout(layout.Layout{Split: layout.SplitPercent, Stable: t.state.CanaryReplicas})
 	t.state.ObservedShare = nil
 	t.decide("TrafficSwitched", fmt.Sprintf("%s becomes stable", t.state.Stable))
 	return nil

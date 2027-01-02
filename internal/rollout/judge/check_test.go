@@ -1,7 +1,7 @@
-package rollout
+package judge
 
 import (
-	"slices"
+	"strings"
 	"testing"
 )
 
@@ -25,23 +25,10 @@ func TestCheckValidation(t *testing.T) {
 			criterion := valid
 			criterion.MaxIncreasePercent = new(*valid.MaxIncreasePercent)
 			test.change(&criterion)
-			assertProblem(t, Check{criterion}.Validate(testSpec().Profile), test.want)
+			err := Check{criterion}.Validate("engine", map[string]bool{"errorRate": false, "itl": true})
+			if test.want == "" && err != nil || test.want != "" && (err == nil || !strings.Contains(err.Error(), test.want)) {
+				t.Errorf("error = %v, want %q", err, test.want)
+			}
 		})
-	}
-	t.Run("unknown_check", func(t *testing.T) {
-		spec := testSpec()
-		spec.Checks["Latncy"] = nil
-		assertProblem(t, spec.Validate(), "check Latncy: neither the presets")
-	})
-}
-
-func TestOnlySignalsOfUsedChecksAreRead(t *testing.T) {
-	spec := testSpec()
-	if got, want := spec.signals(), []Signal{errorRate, tokenP95, firstTokenP50, firstTokenP99}; !slices.Equal(got, want) {
-		t.Errorf("signals = %v, want %v", got, want)
-	}
-	spec.Steps = spec.Steps[:2]
-	if got, want := spec.signals(), []Signal{errorRate, tokenP95}; !slices.Equal(got, want) {
-		t.Errorf("signals = %v without Latency, want %v", got, want)
 	}
 }

@@ -13,6 +13,8 @@ import (
 	"llm-d-rollout/api/v1alpha1"
 	"llm-d-rollout/internal/adapter/prom"
 	"llm-d-rollout/internal/rollout"
+	"llm-d-rollout/internal/rollout/judge"
+	"llm-d-rollout/internal/rollout/layout"
 )
 
 func toSpec(in v1alpha1.InferenceCanarySpec, profiles prom.Profiles, presets Presets) rollout.Spec {
@@ -29,7 +31,7 @@ func toSpec(in v1alpha1.InferenceCanarySpec, profiles prom.Profiles, presets Pre
 		Window:            in.Analysis.Window.Duration,
 		Profile:           toMetricsProfile(in.Metrics.Profile, profiles),
 		Checks:            toChecks(in, presets),
-		Limits: rollout.Limits{
+		Limits: judge.Limits{
 			OverflowPercent:        int(ptr.Deref(in.Analysis.MaxOverflowPercent, 0)),
 			HitRateGapPoints:       int(ptr.Deref(in.Analysis.MaxHitRateGapPoints, 0)),
 			WarmUpTolerancePercent: int(ptr.Deref(in.Analysis.WarmUpTolerancePercent, 0)),
@@ -78,27 +80,27 @@ func toAnalyze(check string, warmUp v1alpha1.WarmUp, in v1alpha1.Sampling) rollo
 
 // toChecks includes the unused checks of the resource, so that mistakes in them
 // are reported.
-func toChecks(in v1alpha1.InferenceCanarySpec, presets Presets) map[string]rollout.Check {
+func toChecks(in v1alpha1.InferenceCanarySpec, presets Presets) map[string]judge.Check {
 	names := append(slices.Collect(maps.Keys(in.Analysis.Checks)), healthCheck)
 	for _, step := range in.Steps {
 		if step.Analyze != nil {
 			names = append(names, step.Analyze.Check)
 		}
 	}
-	checks := map[string]rollout.Check{}
+	checks := map[string]judge.Check{}
 	for _, name := range names {
 		checks[name] = toCheck(presets.resolve(name, in.Analysis.Checks).Criteria)
 	}
 	return checks
 }
 
-func toCheck(in v1alpha1.Check) rollout.Check {
-	var check rollout.Check
+func toCheck(in v1alpha1.Check) judge.Check {
+	var check judge.Check
 	for _, name := range slices.Sorted(maps.Keys(in)) {
 		criterion := in[name]
-		check = append(check, rollout.Criterion{
+		check = append(check, judge.Criterion{
 			Name:               name,
-			Signal:             rollout.Signal{Name: criterion.Signal, Quantile: ptr.Deref(criterion.Quantile, 0)},
+			Signal:             judge.Signal{Name: criterion.Signal, Quantile: ptr.Deref(criterion.Quantile, 0)},
 			MaxIncreasePercent: toInt(criterion.MaxIncreasePercent),
 			MaxIncreasePoints:  toInt(criterion.MaxIncreasePoints),
 			CacheSensitive:     ptr.Deref(criterion.CacheSensitive, false),
@@ -135,7 +137,7 @@ func toState(in v1alpha1.InferenceCanaryStatus) rollout.State {
 		StepsHash:      in.StepsHash,
 		StepStartedAt:  toTime(in.StepStartedAt),
 		AppliedPercent: int(in.AppliedPercent),
-		Split:          rollout.Split(in.TrafficSplit),
+		Split:          layout.Split(in.TrafficSplit),
 		CanaryReplicas: int(in.CanaryReplicas),
 		StableReplicas: int(in.StableReplicas),
 		Replacement:    rollout.ReplacementStage(in.Replacement),

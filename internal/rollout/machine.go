@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"slices"
 	"time"
+
+	"llm-d-rollout/internal/rollout/layout"
 )
 
 const (
@@ -132,7 +134,7 @@ func (t *tick) enforce(ctx context.Context) error {
 }
 
 func (t *tick) applyShare(ctx context.Context) error {
-	if t.state.Split == SplitPods {
+	if t.state.Split == layout.SplitPods {
 		if err := t.Router.SplitByPods(ctx); err != nil {
 			return fmt.Errorf("split traffic by pods: %w", err)
 		}
@@ -140,7 +142,7 @@ func (t *tick) applyShare(ctx context.Context) error {
 	}
 	share := t.state.share()
 	if err := t.Router.SetShare(ctx, share); err != nil {
-		return fmt.Errorf("set canary share to %s: %w", formatShare(share), err)
+		return fmt.Errorf("set canary share to %s: %w", layout.FormatShare(share), err)
 	}
 	return nil
 }
@@ -324,7 +326,7 @@ func (t *tick) start(canary Deployment) {
 		StepsHash:     t.spec.stepsHash(),
 		StepStartedAt: t.now,
 
-		Split:          SplitPercent,
+		Split:          layout.SplitPercent,
 		CanaryReplicas: min(canary.Replicas, 1),
 		StableReplicas: t.stable.Replicas,
 

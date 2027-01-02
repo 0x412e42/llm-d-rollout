@@ -5,6 +5,8 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"llm-d-rollout/internal/rollout/layout"
 )
 
 func newReplacementRun(t *testing.T, maxSurge int, weights ...int) *run {
@@ -26,7 +28,7 @@ func newReplacementRun(t *testing.T, maxSurge int, weights ...int) *run {
 
 func (r *run) canaryPods(count int, stage ReplacementStage) func(State) bool {
 	return func(s State) bool {
-		return s.Split == SplitPods && s.CanaryReplicas == count && s.Replacement == stage
+		return s.Split == layout.SplitPods && s.CanaryReplicas == count && s.Replacement == stage
 	}
 }
 
@@ -201,7 +203,7 @@ func TestLoweredWeightReturnsPodsToStable(t *testing.T) {
 		most = max(most, r.pool.deployments["v1"].Replicas+r.pool.deployments["v2"].Replicas)
 		return s.Step == 2
 	})
-	if want := (layout{SplitPercent, 10, 1, 4}); r.state.layout() != want || most > 5 {
+	if want := (layout.Layout{Split: layout.SplitPercent, Percent: 10, Canary: 1, Stable: 4}); r.state.layout() != want || most > 5 {
 		t.Errorf("layout = %+v with at most %d pods, want %+v and 5", r.state.layout(), most, want)
 	}
 	r.until(promoted)
@@ -279,7 +281,7 @@ func TestRollbackPathDependsOnTheCause(t *testing.T) {
 			r.until(func(s State) bool { return s.Phase == PhasePromoting })
 			events := len(r.events)
 			r.rollBack(cause)
-			if withdrawn := r.state.layout().share() == 0; withdrawn != atOnce {
+			if withdrawn := r.state.layout().Share() == 0; withdrawn != atOnce {
 				t.Errorf("withdrawn at once = %t, want %t", withdrawn, atOnce)
 			}
 			r.until(inPhase(PhaseRolledBack))

@@ -6,7 +6,7 @@ import (
 
 	"k8s.io/utils/ptr"
 
-	"llm-d-rollout/internal/rollout"
+	"llm-d-rollout/internal/rollout/judge"
 )
 
 const (
@@ -38,7 +38,7 @@ func (s sample) selections(ctx context.Context, version string) (float64, error)
 
 // addSplit leaves out the requests whose header names a version, because the
 // split does not apply to them.
-func (s sample) addSplit(ctx context.Context, stable, canary string, comparison *rollout.Comparison) error {
+func (s sample) addSplit(ctx context.Context, stable, canary string, comparison *judge.Comparison) error {
 	const drawn = `revision=%q,source!="header"`
 	stableDrawn, err := s.routed(ctx, selectionMetric, fmt.Sprintf(drawn, stable))
 	if err != nil {

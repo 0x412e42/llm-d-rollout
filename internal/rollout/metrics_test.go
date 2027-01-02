@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"llm-d-rollout/internal/rollout/judge"
 )
 
 func TestRolloutStartsOnlyWithEverySignal(t *testing.T) {
@@ -36,7 +38,7 @@ func TestUnknownProfileHoldsTheRolloutButNotItsAbort(t *testing.T) {
 func TestWithoutHitRateNothingWaitsForAWarmCache(t *testing.T) {
 	r := newRun(t)
 	r.spec.Profile.HitRate, r.pool.noHitRate = false, true
-	r.spec.Checks["Latency"] = Check{{Name: "itlP95", Signal: tokenP95, MaxIncreasePercent: new(20), CacheSensitive: true}}
+	r.spec.Checks["Latency"] = judge.Check{{Name: "itlP95", Signal: tokenP95, MaxIncreasePercent: new(20), CacheSensitive: true}}
 	r.until(func(s State) bool { return s.Step == 1 })
 	r.pool.restart(&r.pool.deployments["v1"].Pods[0])
 	r.pool.restartRouter()

@@ -12,7 +12,7 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
-	"llm-d-rollout/internal/rollout"
+	"llm-d-rollout/internal/rollout/judge"
 )
 
 const (
@@ -22,9 +22,9 @@ const (
 )
 
 var (
-	requests  = rollout.Signal{Name: Requests}
-	errorRate = rollout.Signal{Name: ErrorRate}
-	hitRate   = rollout.Signal{Name: HitRate}
+	requests  = judge.Signal{Name: Requests}
+	errorRate = judge.Signal{Name: ErrorRate}
+	hitRate   = judge.Signal{Name: HitRate}
 )
 
 // Profile holds the query of each signal of a model server. Only Requests is
@@ -95,11 +95,11 @@ func parseQuery(signal, text string) (query, error) {
 		return query{}, fmt.Errorf("parse signal %s: %w", signal, err)
 	}
 	q := query{Template: parsed}
-	if _, err := q.render(rollout.Signal{Name: signal}, "namespace", []string{"pod"}, time.Minute); err == nil {
+	if _, err := q.render(judge.Signal{Name: signal}, "namespace", []string{"pod"}, time.Minute); err == nil {
 		return q, nil
 	}
 	q.usesQuantile = true
-	_, err = q.render(rollout.Signal{Name: signal, Quantile: 0.5}, "namespace", []string{"pod"}, time.Minute)
+	_, err = q.render(judge.Signal{Name: signal, Quantile: 0.5}, "namespace", []string{"pod"}, time.Minute)
 	return q, err
 }
 
@@ -116,11 +116,11 @@ func (p Profile) Signals() map[string]bool {
 	return signals
 }
 
-func (p Profile) Render(signal rollout.Signal, namespace string, pods []string, window time.Duration) (string, error) {
+func (p Profile) Render(signal judge.Signal, namespace string, pods []string, window time.Duration) (string, error) {
 	return p[signal.Name].render(signal, namespace, pods, window)
 }
 
-func (q query) render(signal rollout.Signal, namespace string, pods []string, window time.Duration) (string, error) {
+func (q query) render(signal judge.Signal, namespace string, pods []string, window time.Duration) (string, error) {
 	values := map[string]any{"Namespace": namespace, "Pods": podsRegex(pods), "Window": promDuration(window)}
 	if signal.Quantile != 0 {
 		values["Quantile"] = signal.Quantile

@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"slices"
 	"time"
+
+	"llm-d-rollout/internal/rollout/judge"
+	"llm-d-rollout/internal/rollout/layout"
 )
 
 type Step interface {
@@ -75,13 +78,13 @@ func (t *tick) resetSamples() {
 }
 
 func (w SetWeight) run(ctx context.Context, t *tick) error {
-	done, err := t.moveTo(ctx, t.spec.layoutFor(int(w)))
+	done, err := t.moveTo(ctx, t.spec.pool().LayoutFor(int(w)))
 	if !done || err != nil {
 		return err
 	}
 	t.shareAcknowledged()
 	t.enterStep(t.state.Step + 1)
-	t.decide("WeightAcknowledged", "the router applies a canary share of "+formatShare(t.state.share()))
+	t.decide("WeightAcknowledged", "the router applies a canary share of "+layout.FormatShare(t.state.share()))
 	return nil
 }
 
@@ -135,7 +138,7 @@ func (a Analyze) validate(spec Spec, earlier []Step) error {
 	case 100:
 		return errors.New("analyze at weight 100 has no stable traffic to compare with")
 	}
-	if spec.Checks[a.Check].cacheSensitive() {
+	if spec.Checks[a.Check].CacheSensitive() {
 		if a.WarmUp.Timeout <= spec.plateauTime() {
 			return fmt.Errorf("analyze.warmUp.timeout must exceed %s, the time needed to observe a plateau", spec.plateauTime())
 		}
@@ -188,7 +191,7 @@ func (t *tick) analyze(ctx context.Context, step Analyze) (passed bool, err erro
 		return false, nil
 	}
 	check := t.spec.Checks[step.Check]
-	comparison, err := t.Metrics.Compare(ctx, t.stable.subject(), t.canary.subject(), check.signals(), t.spec.Window)
+	comparison, err := t.Metrics.Compare(ctx, t.stable.subject(), t.canary.subject(), check.Signals(), t.spec.Window)
 	if err != nil {
 		return false, fmt.Errorf("compare versions: %w", err)
 	}
@@ -196,7 +199,7 @@ func (t *tick) analyze(ctx context.Context, step Analyze) (passed bool, err erro
 	t.recordShare(comparison)
 	t.waitUntil(t.now.Add(step.Interval), "the next analysis sample")
 
-	result, detail := evaluate(check, t.spec, t.state.share(), comparison)
+	result, detail := judge.Evaluate(check, t.spec.Limits, t.spec.Profile.HitRate, t.state.share(), comparison)
 	hadLowTraffic := t.state.Inconclusive > 0 && t.state.BelowStableSince.IsZero()
 	held, err := t.waitFor(ctx,
 		lowHitRate{step: step, result: result, comparison: comparison},
@@ -206,7 +209,7 @@ func (t *tick) analyze(ctx context.Context, step Analyze) (passed bool, err erro
 	}
 	t.state.Inconclusive = 0
 	t.state.Samples++
-	if result == verdictFail {
+	if result == judge.Fail {
 		t.state.Failures++
 		t.warn("AnalysisSampleFailed", detail)
 	}
@@ -220,15 +223,15 @@ func (t *tick) analyze(ctx context.Context, step Analyze) (passed bool, err erro
 	return false, nil
 }
 
-func (t *tick) recordShare(comparison Comparison) {
+func (t *tick) recordShare(comparison judge.Comparison) {
 	share, last := t.state.share(), t.state.ObservedShare
-	if !canJudgeShare(t.spec.Limits, share, comparison) {
+	if !judge.CanJudgeShare(t.spec.Limits, share, comparison) {
 		return
 	}
 	t.state.ObservedShare = &comparison.ObservedShare
-	reported := last != nil && shareDeviates(share, *last)
-	if !reported && shareDeviates(share, comparison.ObservedShare) {
-		t.warn("ShareDeviates", fmt.Sprintf("the canary got %s of the requests at a share of %s", formatShare(comparison.ObservedShare), formatShare(share)))
+	reported := last != nil && judge.ShareDeviates(share, *last)
+	if !reported && judge.ShareDeviates(share, comparison.ObservedShare) {
+		t.warn("ShareDeviates", fmt.Sprintf("the canary got %s of the requests at a share of %s", layout.FormatShare(comparison.ObservedShare), layout.FormatShare(share)))
 	}
 }
 

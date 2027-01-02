@@ -4,23 +4,25 @@ import (
 	"context"
 	"fmt"
 	"time"
+
+	"llm-d-rollout/internal/rollout/judge"
 )
 
 // lowHitRate holds the analysis, because a latency at different hit rates compares
 // the caches and not the versions.
 type lowHitRate struct {
 	step       Analyze
-	result     verdict
-	comparison Comparison
+	result     judge.Verdict
+	comparison judge.Comparison
 }
 
 func (h lowHitRate) detect(_ context.Context, t *tick) (bool, error) {
-	if h.result != verdictLowHitRate {
+	if h.result != judge.LowHitRate {
 		t.state.BelowStableSince = time.Time{}
 		return false, nil
 	}
 	t.state.Inconclusive++
-	t.holdBelowStable(*h.comparison.Canary.HitRate, t.spec.Limits.comparableHitRate(*h.comparison.Stable.HitRate))
+	t.holdBelowStable(*h.comparison.Canary.HitRate, t.spec.Limits.ComparableHitRate(*h.comparison.Stable.HitRate))
 	return true, nil
 }
 
@@ -44,14 +46,14 @@ func (t *tick) hitRateGapTarget() string {
 
 type lowTraffic struct {
 	step   Analyze
-	result verdict
+	result judge.Verdict
 	detail string
 	// began is set if an earlier sample had too little traffic.
 	began bool
 }
 
 func (h lowTraffic) detect(context.Context, *tick) (bool, error) {
-	return h.began || h.result == verdictInconclusive, nil
+	return h.began || h.result == judge.Inconclusive, nil
 }
 
 func (h lowTraffic) deadline(t *tick) time.Time {
@@ -61,7 +63,7 @@ func (h lowTraffic) deadline(t *tick) time.Time {
 // settle discards the sample that ends the hold: right after traffic returns,
 // requests that are still running make up enough of the window to look like errors.
 func (h lowTraffic) settle(_ context.Context, t *tick) error {
-	if h.result == verdictInconclusive {
+	if h.result == judge.Inconclusive {
 		t.recordInconclusive(h.step, h.detail)
 		return nil
 	}

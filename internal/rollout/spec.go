@@ -8,11 +8,10 @@ import (
 	"maps"
 	"slices"
 	"time"
-)
 
-// WarmUpWindows is how many consecutive windows of cache hit rate must agree
-// before the cache counts as warm.
-const WarmUpWindows = 3
+	"llm-d-rollout/internal/rollout/judge"
+	"llm-d-rollout/internal/rollout/layout"
+)
 
 type Spec struct {
 	CanaryDeployment string
@@ -27,15 +26,15 @@ type Spec struct {
 	DisruptionTimeout time.Duration
 	Window            time.Duration
 	Profile           MetricsProfile
-	Checks            map[string]Check
-	Limits            Limits
+	Checks            map[string]judge.Check
+	Limits            judge.Limits
 	Paused            bool
 	Abort             bool
 }
 
 type MetricsProfile struct {
-	Name  string
-	Known bool
+	Name    string
+	Known   bool
 	HitRate bool
 	// Signals tells for each signal whether its query needs a quantile.
 	Signals map[string]bool
@@ -47,14 +46,6 @@ type Replacement struct {
 	MaxSurge      int
 	WarmUpTimeout time.Duration
 	HealthCheck   Analyze
-}
-
-type Limits struct {
-	OverflowPercent        int
-	HitRateGapPoints       int
-	WarmUpTolerancePercent int
-	MinHitRatePercent      int
-	MinRequests            int
 }
 
 func (s Spec) Validate() error {
@@ -92,7 +83,7 @@ func (s Spec) Validate() error {
 
 func (s Spec) validateChecks() error {
 	for _, name := range slices.Sorted(maps.Keys(s.Checks)) {
-		if err := s.Checks[name].Validate(s.Profile); err != nil {
+		if err := s.Checks[name].Validate(s.Profile.Name, s.Profile.Signals); err != nil {
 			return fmt.Errorf("check %s: %w", name, err)
 		}
 	}
@@ -100,7 +91,7 @@ func (s Spec) validateChecks() error {
 }
 
 func (s Spec) validateReplacement() error {
-	if s.maxPods() < 2 {
+	if s.pool().MaxPods() < 2 {
 		return errors.New("replacement.maxSurge 0 needs stableReplicas of at least 2, or no pod is left to serve")
 	}
 	if s.Replacement.WarmUpTimeout <= s.plateauTime() {
@@ -119,18 +110,22 @@ func (p MetricsProfile) validate() error {
 	return nil
 }
 
-func (s Spec) plateauTime() time.Duration {
-	return WarmUpWindows * s.Window
+func (s Spec) pool() layout.Pool {
+	return layout.Pool{Replicas: s.StableReplicas, MaxSurge: s.Replacement.MaxSurge}
 }
 
-func (s Spec) signals() []Signal {
+func (s Spec) plateauTime() time.Duration {
+	return judge.WarmUpWindows * s.Window
+}
+
+func (s Spec) signals() []judge.Signal {
 	criteria := slices.Clone(s.Checks[s.Replacement.HealthCheck.Check])
 	for _, step := range s.Steps {
 		if analyze, ok := step.(Analyze); ok {
 			criteria = append(criteria, s.Checks[analyze.Check]...)
 		}
 	}
-	return criteria.signals()
+	return criteria.Signals()
 }
 
 func (s Spec) stepsHash() string {

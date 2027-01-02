@@ -9,7 +9,7 @@ import (
 type canaryWarmUp struct{ step Analyze }
 
 func (h canaryWarmUp) detect(_ context.Context, t *tick) (bool, error) {
-	return t.state.WarmedAt.IsZero() && t.spec.Checks[h.step.Check].cacheSensitive(), nil
+	return t.state.WarmedAt.IsZero() && t.spec.Checks[h.step.Check].CacheSensitive(), nil
 }
 
 func (h canaryWarmUp) deadline(t *tick) time.Time {

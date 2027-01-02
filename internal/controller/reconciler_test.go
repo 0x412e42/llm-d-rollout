@@ -25,6 +25,7 @@ import (
 	"llm-d-rollout/api/v1alpha1"
 	"llm-d-rollout/internal/adapter/prom"
 	"llm-d-rollout/internal/rollout"
+	"llm-d-rollout/internal/rollout/layout"
 )
 
 var key = types.NamespacedName{Namespace: "ns", Name: "sim"}
@@ -97,7 +98,7 @@ func promotingCanary() *v1alpha1.InferenceCanary {
 			Stable:          &v1alpha1.RevisionStatus{Deployment: "v1", Version: "1"},
 			Canary:          &v1alpha1.RevisionStatus{Deployment: "v2", Version: "2"},
 			AppliedPercent:  100,
-			TrafficSplit:    string(rollout.SplitPods),
+			TrafficSplit:    string(layout.SplitPods),
 			CanaryReplicas:  1,
 			StableInstances: []v1alpha1.PodInstance{{Name: "v1-0"}},
 			StepStartedAt:   &metav1.Time{Time: time.Now()},
@@ -261,7 +262,7 @@ func TestStatusRoundTripKeepsState(t *testing.T) {
 		Canary: &rollout.Revision{Deployment: "b", Version: "2"}, Previous: &rollout.Revision{Deployment: "c", Version: "3"},
 		Rejected: &rollout.Revision{Deployment: "d", Version: "4"}, History: []rollout.Revision{{Deployment: "e", Version: "5"}},
 		Step: 1, StepsHash: "h", StepStartedAt: at, AppliedPercent: 10,
-		Split: rollout.SplitPods, CanaryReplicas: 1, StableReplicas: 9, Replacement: rollout.ReplacementChecking, AckedAt: at, WarmedAt: at, PausedAt: at,
+		Split: layout.SplitPods, CanaryReplicas: 1, StableReplicas: 9, Replacement: rollout.ReplacementChecking, AckedAt: at, WarmedAt: at, PausedAt: at,
 		LastSampleAt: at, Samples: 3, Failures: 2, Inconclusive: 1, ObservedShare: &share,
 		RollbackCause: rollout.CauseAborted, Reason: "r", RollbackUnacknowledged: true,
 		StableInstances: []rollout.Instance{{Name: "p", UID: "u", Restarts: 1}}, StableSince: at,

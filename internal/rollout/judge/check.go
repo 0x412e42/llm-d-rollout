@@ -1,4 +1,4 @@
-package rollout
+package judge
 
 import (
 	"errors"
@@ -25,55 +25,43 @@ type Criterion struct {
 	MinRequests int
 }
 
-// Signal names a query of the metrics profile.
-type Signal struct {
-	Name string
-	// Quantile is 0 if the query takes none.
-	Quantile float64
-}
-
-func (s Signal) String() string {
-	if s.Quantile == 0 {
-		return s.Name
-	}
-	return fmt.Sprintf("%s p%.4g", s.Name, 100*s.Quantile)
-}
-
-func (c Check) Validate(profile MetricsProfile) error {
+// Validate takes the signals of the profile, each with whether its query needs a
+// quantile.
+func (c Check) Validate(profile string, signals map[string]bool) error {
 	if len(c) == 0 {
 		return errors.New("neither the presets of the controller nor analysis.checks have criteria for it")
 	}
 	for _, criterion := range c {
-		if err := criterion.validate(profile); err != nil {
+		if err := criterion.validate(profile, signals); err != nil {
 			return fmt.Errorf("criterion %s: %w", criterion.Name, err)
 		}
 	}
 	return nil
 }
 
-func (c Criterion) validate(profile MetricsProfile) error {
-	needsQuantile, defined := profile.Signals[c.Signal.Name]
+func (c Criterion) validate(profile string, signals map[string]bool) error {
+	needsQuantile, defined := signals[c.Signal.Name]
 	switch {
 	case c.Signal.Name == "":
 		return errors.New("signal is required")
 	case (c.MaxIncreasePercent == nil) == (c.MaxIncreasePoints == nil):
 		return errors.New("exactly one of maxIncreasePercent and maxIncreasePoints is required")
 	case !defined:
-		return fmt.Errorf("the metrics profile %s has no signal %s", profile.Name, c.Signal.Name)
+		return fmt.Errorf("the metrics profile %s has no signal %s", profile, c.Signal.Name)
 	case needsQuantile && c.Signal.Quantile == 0:
-		return fmt.Errorf("quantile is required, because signal %s of the metrics profile %s uses {{.Quantile}}", c.Signal.Name, profile.Name)
+		return fmt.Errorf("quantile is required, because signal %s of the metrics profile %s uses {{.Quantile}}", c.Signal.Name, profile)
 	case !needsQuantile && c.Signal.Quantile != 0:
-		return fmt.Errorf("quantile has no effect, because signal %s of the metrics profile %s does not use {{.Quantile}}", c.Signal.Name, profile.Name)
+		return fmt.Errorf("quantile has no effect, because signal %s of the metrics profile %s does not use {{.Quantile}}", c.Signal.Name, profile)
 	default:
 		return nil
 	}
 }
 
-func (c Check) cacheSensitive() bool {
+func (c Check) CacheSensitive() bool {
 	return slices.ContainsFunc(c, func(criterion Criterion) bool { return criterion.CacheSensitive })
 }
 
-func (c Check) signals() []Signal {
+func (c Check) Signals() []Signal {
 	var signals []Signal
 	for _, criterion := range c {
 		if !slices.Contains(signals, criterion.Signal) {
@@ -83,26 +71,26 @@ func (c Check) signals() []Signal {
 	return signals
 }
 
-func (c Criterion) judge(spec Spec, stable, canary Stats) (verdict, string) {
+func (c Criterion) judge(limits Limits, hasHitRate bool, stable, canary Stats) (Verdict, string) {
 	if min(stable.Requests, canary.Requests) < float64(c.MinRequests) {
-		return verdictPass, ""
+		return Pass, ""
 	}
 	before, after := stable.Signals[c.Signal], canary.Signals[c.Signal]
 	if before == nil || after == nil {
-		return verdictInconclusive, fmt.Sprintf("no data for %s", c.Signal)
+		return Inconclusive, fmt.Sprintf("no data for %s", c.Signal)
 	}
 	worse, detail := c.exceeded(*before, *after, stable.Requests, canary.Requests)
 	switch {
 	case !worse:
-		return verdictPass, ""
-	case !c.CacheSensitive || !spec.Profile.HitRate:
-		return verdictFail, detail
+		return Pass, ""
+	case !c.CacheSensitive || !hasHitRate:
+		return Fail, detail
 	case stable.HitRate == nil || canary.HitRate == nil:
-		return verdictInconclusive, detail + ", and no hit rate tells whether cache misses explain it"
-	case *canary.HitRate < spec.Limits.comparableHitRate(*stable.HitRate):
-		return verdictLowHitRate, detail
+		return Inconclusive, detail + ", and no hit rate tells whether cache misses explain it"
+	case *canary.HitRate < limits.ComparableHitRate(*stable.HitRate):
+		return LowHitRate, detail
 	default:
-		return verdictFail, detail
+		return Fail, detail
 	}
 }
 

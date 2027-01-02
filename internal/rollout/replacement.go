@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"math"
 	"time"
+
+	"llm-d-rollout/internal/rollout/layout"
 )
 
 // ReplacementStage tells how far the last pod replacement is checked.
@@ -20,7 +22,7 @@ const (
 
 // moveTo makes at most one change per tick and reports true once the pods and
 // the router match target.
-func (t *tick) moveTo(ctx context.Context, target layout) (bool, error) {
+func (t *tick) moveTo(ctx context.Context, target layout.Layout) (bool, error) {
 	if t.state.Replacement == ReplacementWarmingUp || t.state.Replacement == ReplacementChecking {
 		return false, t.checkReplacement(ctx)
 	}
@@ -28,7 +30,7 @@ func (t *tick) moveTo(ctx context.Context, target layout) (bool, error) {
 		return false, err
 	}
 	current := t.state.layout()
-	next := current.next(target, t.spec.maxPods())
+	next := current.Next(target, t.spec.pool().MaxPods())
 	switch {
 	case next == current:
 		return true, nil
@@ -51,7 +53,7 @@ func (t *tick) settled(ctx context.Context) (bool, error) {
 		return false, fmt.Errorf("verify share: %w", err)
 	}
 	if !acked {
-		t.waitForProgress(CauseAckTimeout, "the router to apply a canary share of "+formatShare(share))
+		t.waitForProgress(CauseAckTimeout, "the router to apply a canary share of "+layout.FormatShare(share))
 	}
 	return acked, nil
 }
@@ -62,23 +64,23 @@ func (t *tick) podsReady() (ready bool, counts string) {
 			t.canary.ready(ClassCanary), t.state.CanaryReplicas, t.stable.ready(ClassStable), t.state.StableReplicas)
 }
 
-func (t *tick) change(current, next layout) {
+func (t *tick) change(current, next layout.Layout) {
 	t.state.setLayout(next)
 	t.state.Replacement = ReplacementUnchecked
 	t.state.StepStartedAt = t.now
 	switch {
-	case next.pods() != current.pods():
-		t.decide("ReplicasSet", fmt.Sprintf("scaling to %d canary and %d stable pods", next.canary, next.stable))
-	case next.split == SplitPods:
-		t.decide("SplitByPods", "the router splits traffic by Ready pods, the canary share stays at "+formatShare(next.share()))
+	case next.Pods() != current.Pods():
+		t.decide("ReplicasSet", fmt.Sprintf("scaling to %d canary and %d stable pods", next.Canary, next.Stable))
+	case next.Split == layout.SplitPods:
+		t.decide("SplitByPods", "the router splits traffic by Ready pods, the canary share stays at "+layout.FormatShare(next.Share()))
 	default:
-		t.decide("WeightSet", "setting the canary share to "+formatShare(next.share()))
+		t.decide("WeightSet", "setting the canary share to "+layout.FormatShare(next.Share()))
 	}
 }
 
-func (t *tick) betweenReplacements(current, target layout) bool {
+func (t *tick) betweenReplacements(current, target layout.Layout) bool {
 	return t.state.Replacement == ReplacementUnchecked &&
-		current.split == SplitPods && current.canary < target.canary && current.pods() == t.spec.StableReplicas
+		current.Split == layout.SplitPods && current.Canary < target.Canary && current.Pods() == t.spec.StableReplicas
 }
 
 func (t *tick) beginReplacementCheck() {
@@ -147,21 +149,21 @@ func (t *tick) shareAcknowledged() {
 	t.state.ObservedShare = nil
 }
 
-func (s *State) layout() layout {
-	current := layout{split: s.Split, canary: s.CanaryReplicas, stable: s.StableReplicas}
-	if s.Split == SplitPercent {
-		current.percent = s.AppliedPercent
+func (s *State) layout() layout.Layout {
+	current := layout.Layout{Split: s.Split, Canary: s.CanaryReplicas, Stable: s.StableReplicas}
+	if s.Split == layout.SplitPercent {
+		current.Percent = s.AppliedPercent
 	}
 	return current
 }
 
 func (s *State) share() float64 {
-	return s.layout().share()
+	return s.layout().Share()
 }
 
-func (s *State) setLayout(l layout) {
-	s.Split = l.split
-	s.CanaryReplicas = l.canary
-	s.StableReplicas = l.stable
-	s.AppliedPercent = int(math.Round(100 * l.share()))
+func (s *State) setLayout(l layout.Layout) {
+	s.Split = l.Split
+	s.CanaryReplicas = l.Canary
+	s.StableReplicas = l.Stable
+	s.AppliedPercent = int(math.Round(100 * l.Share()))
 }

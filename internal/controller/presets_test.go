@@ -13,6 +13,7 @@ import (
 	"llm-d-rollout/api/v1alpha1"
 	"llm-d-rollout/internal/adapter/prom"
 	"llm-d-rollout/internal/rollout"
+	"llm-d-rollout/internal/rollout/judge"
 )
 
 const testPresets = `
@@ -49,44 +50,44 @@ func parseTestPresets(t *testing.T) Presets {
 }
 
 func TestChecksMergePresetsAndOverrides(t *testing.T) {
-	errorRate := rollout.Criterion{Name: "errorRate", Signal: rollout.Signal{Name: "errorRate"}, MaxIncreasePoints: new(5)}
-	tokens := rollout.Criterion{Name: "itlP95", Signal: rollout.Signal{Name: "itl", Quantile: 0.95}, MaxIncreasePercent: new(20)}
-	firstToken := rollout.Criterion{
-		Name: "ttftP99", Signal: rollout.Signal{Name: "ttft", Quantile: 0.99}, MaxIncreasePercent: new(100), CacheSensitive: true, MinRequests: 200,
+	errorRate := judge.Criterion{Name: "errorRate", Signal: judge.Signal{Name: "errorRate"}, MaxIncreasePoints: new(5)}
+	tokens := judge.Criterion{Name: "itlP95", Signal: judge.Signal{Name: "itl", Quantile: 0.95}, MaxIncreasePercent: new(20)}
+	firstToken := judge.Criterion{
+		Name: "ttftP99", Signal: judge.Signal{Name: "ttft", Quantile: 0.99}, MaxIncreasePercent: new(100), CacheSensitive: true, MinRequests: 200,
 	}
-	request := rollout.Criterion{Name: "e2eP50", Signal: rollout.Signal{Name: "e2e", Quantile: 0.5}, MaxIncreasePercent: new(10)}
+	request := judge.Criterion{Name: "e2eP50", Signal: judge.Signal{Name: "e2e", Quantile: 0.5}, MaxIncreasePercent: new(10)}
 	requestOverride := v1alpha1.Criterion{Signal: "e2e", Quantile: new(0.5), MaxIncreasePercent: new(int32(10))}
 	strictTokens, lenientTokens := tokens, tokens
 	strictTokens.MaxIncreasePercent, lenientTokens.MaxIncreasePercent = new(0), new(50)
-	changedFirstToken := rollout.Criterion{
-		Name: "ttftP99", Signal: rollout.Signal{Name: "ttft", Quantile: 0.9}, MaxIncreasePercent: new(100),
+	changedFirstToken := judge.Criterion{
+		Name: "ttftP99", Signal: judge.Signal{Name: "ttft", Quantile: 0.9}, MaxIncreasePercent: new(100),
 	}
 	tests := map[string]struct {
 		overrides map[string]v1alpha1.Check
-		want      map[string]rollout.Check
+		want      map[string]judge.Check
 	}{
-		"presets": {nil, map[string]rollout.Check{
+		"presets": {nil, map[string]judge.Check{
 			"Health": {errorRate, tokens}, "Latency": {errorRate, tokens, firstToken},
 		}},
 		"preset_and_those_that_include_it": {
 			map[string]v1alpha1.Check{"Health": {"itlP95": {MaxIncreasePercent: new(int32(0))}}},
-			map[string]rollout.Check{"Health": {errorRate, strictTokens}, "Latency": {errorRate, strictTokens, firstToken}},
+			map[string]judge.Check{"Health": {errorRate, strictTokens}, "Latency": {errorRate, strictTokens, firstToken}},
 		},
 		"included_criterion_of_one_preset": {
 			map[string]v1alpha1.Check{"Latency": {"itlP95": {MaxIncreasePercent: new(int32(50))}}},
-			map[string]rollout.Check{"Health": {errorRate, tokens}, "Latency": {errorRate, lenientTokens, firstToken}},
+			map[string]judge.Check{"Health": {errorRate, tokens}, "Latency": {errorRate, lenientTokens, firstToken}},
 		},
 		"every_other_field": {
 			map[string]v1alpha1.Check{"Latency": {"ttftP99": {Quantile: new(0.9), CacheSensitive: new(false), MinRequests: new(int32(0))}}},
-			map[string]rollout.Check{"Health": {errorRate, tokens}, "Latency": {errorRate, tokens, changedFirstToken}},
+			map[string]judge.Check{"Health": {errorRate, tokens}, "Latency": {errorRate, tokens, changedFirstToken}},
 		},
 		"added_criterion": {
 			map[string]v1alpha1.Check{"Latency": {"e2eP50": requestOverride}},
-			map[string]rollout.Check{"Health": {errorRate, tokens}, "Latency": {request, errorRate, tokens, firstToken}},
+			map[string]judge.Check{"Health": {errorRate, tokens}, "Latency": {request, errorRate, tokens, firstToken}},
 		},
 		"own_check": {
 			map[string]v1alpha1.Check{"EndToEnd": {"e2eP50": requestOverride}},
-			map[string]rollout.Check{"Health": {errorRate, tokens}, "Latency": {errorRate, tokens, firstToken}, "EndToEnd": {request}},
+			map[string]judge.Check{"Health": {errorRate, tokens}, "Latency": {errorRate, tokens, firstToken}, "EndToEnd": {request}},
 		},
 	}
 	for name, test := range tests {

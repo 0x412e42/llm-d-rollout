@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"llm-d-rollout/internal/rollout/layout"
 )
 
 type Phase string
@@ -113,7 +115,7 @@ type State struct {
 	StepStartedAt time.Time
 	// AppliedPercent is rounded unless Split is SplitPercent.
 	AppliedPercent int
-	Split          Split
+	Split          layout.Split
 	CanaryReplicas int
 	StableReplicas int
 	Replacement    ReplacementStage

@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"time"
+
+	"llm-d-rollout/internal/rollout/judge"
 )
 
 type warmCacheWait struct {
@@ -64,7 +66,7 @@ func requiredHitRate(stable *float64, minPercent int) float64 {
 
 func (t *tick) settledHitRate(ctx context.Context, deployment Deployment) (hitRate float64, settled bool, err error) {
 	samples, err := t.cacheSamples(ctx, deployment.subject())
-	if err != nil || !plateaued(samples, t.spec.Limits) {
+	if err != nil || !judge.Plateaued(samples, t.spec.Limits) {
 		return 0, false, err
 	}
 	return *samples[len(samples)-1].HitRate, true, nil
@@ -90,8 +92,8 @@ func (t *tick) averageHitRate(ctx context.Context, subject Subject) (*float64, e
 	return new(hits / requests), nil
 }
 
-func (t *tick) cacheSamples(ctx context.Context, subject Subject) ([]CacheSample, error) {
-	samples, err := t.Metrics.Warm(ctx, subject, t.spec.Window, WarmUpWindows)
+func (t *tick) cacheSamples(ctx context.Context, subject Subject) ([]judge.CacheSample, error) {
+	samples, err := t.Metrics.Warm(ctx, subject, t.spec.Window, judge.WarmUpWindows)
 	if err != nil {
 		return nil, fmt.Errorf("read hit rate of version %s: %w", subject.Version, err)
 	}

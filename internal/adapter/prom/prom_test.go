@@ -13,6 +13,7 @@ import (
 	"github.com/prometheus/common/model"
 
 	"llm-d-rollout/internal/rollout"
+	"llm-d-rollout/internal/rollout/judge"
 )
 
 const engineProfile = `
@@ -71,10 +72,10 @@ var (
 	stable = rollout.Subject{Version: "1", Pods: []string{"v1-a", "v1-b"}}
 	canary = rollout.Subject{Version: "2", Pods: []string{"v2-a"}}
 
-	custom        = rollout.Signal{Name: "custom"}
-	firstTokenP50 = rollout.Signal{Name: "ttft", Quantile: 0.5}
-	firstTokenP99 = rollout.Signal{Name: "ttft", Quantile: 0.99}
-	signals       = []rollout.Signal{errorRate, custom, firstTokenP50, firstTokenP99}
+	custom        = judge.Signal{Name: "custom"}
+	firstTokenP50 = judge.Signal{Name: "ttft", Quantile: 0.5}
+	firstTokenP99 = judge.Signal{Name: "ttft", Quantile: 0.99}
+	signals       = []judge.Signal{errorRate, custom, firstTokenP50, firstTokenP99}
 )
 
 func TestCompare(t *testing.T) {
@@ -100,7 +101,7 @@ func TestCompare(t *testing.T) {
 		t.Errorf("drawn %v, share %v, overflow %v; want 1000, 0.1, 0.1", got.Drawn, got.ObservedShare, got.OverflowRate)
 	}
 	// The canary was sent 90 requests, finished 60, and 45 of them succeeded.
-	want := map[rollout.Signal]float64{errorRate: 0.5, hitRate: 0.5, custom: 0.02, firstTokenP50: 0.03, firstTokenP99: 0.4}
+	want := map[judge.Signal]float64{errorRate: 0.5, hitRate: 0.5, custom: 0.02, firstTokenP50: 0.03, firstTokenP99: 0.4}
 	for signal, value := range want {
 		if read := got.Canary.Signals[signal]; read == nil || *read != value {
 			t.Errorf("%s = %v, want %v", signal, read, value)
@@ -119,7 +120,7 @@ func TestCompare(t *testing.T) {
 
 func TestErrorRateIsReadOnlyForItsCriterion(t *testing.T) {
 	a := analysis(t, answers{{[]string{"requests{"}, 60}, {[]string{"custom{"}, 1}})
-	got, err := a.Compare(context.Background(), stable, canary, []rollout.Signal{custom}, time.Minute)
+	got, err := a.Compare(context.Background(), stable, canary, []judge.Signal{custom}, time.Minute)
 	if err != nil || got.Canary.Signals[errorRate] != nil {
 		t.Errorf("Compare() = %+v, %v; want no error rate", got, err)
 	}
