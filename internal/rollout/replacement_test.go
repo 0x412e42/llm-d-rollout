@@ -19,7 +19,7 @@ func newReplacementRun(t *testing.T, maxSurge int, weights ...int) *run {
 	r.spec.Replacement.MaxSurge = maxSurge
 	r.spec.Steps = nil
 	for _, weight := range weights {
-		r.spec.Steps = append(r.spec.Steps, Step{SetWeight: &weight})
+		r.spec.Steps = append(r.spec.Steps, SetWeight(weight))
 	}
 	return r
 }

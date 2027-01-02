@@ -43,32 +43,12 @@ type MetricsProfile struct {
 	Signals map[string]bool
 }
 
-type Step struct {
-	SetWeight *int
-	Pause     *time.Duration
-	Analyze   *Analyze
-}
-
 // Replacement covers replacing stable pods by canary pods one at a time.
 type Replacement struct {
 	// MaxSurge is 0 or 1. With 0, the stable pod leaves first.
 	MaxSurge      int
 	WarmUpTimeout time.Duration
 	HealthCheck   Analyze
-}
-
-type WarmUp struct {
-	Timeout           time.Duration
-	MinHitRatePercent *int
-}
-
-type Analyze struct {
-	Check        string
-	WarmUp       WarmUp
-	Interval     time.Duration
-	Count        int
-	FailureLimit int
-	Timeout      time.Duration
 }
 
 type Limits struct {
@@ -101,27 +81,12 @@ func (s Spec) Validate() error {
 	if err := s.validateReplacement(); err != nil {
 		return err
 	}
-	weight := 0
 	for i, step := range s.Steps {
-		switch {
-		case step.SetWeight != nil:
-			weight = *step.SetWeight
-		case step.Pause != nil:
-			if *step.Pause <= 0 {
-				return fmt.Errorf("steps[%d]: pause must be positive", i)
-			}
-		case step.Analyze != nil:
-			if weight == 0 {
-				return fmt.Errorf("steps[%d]: analyze needs an earlier setWeight above 0", i)
-			}
-			if weight == 100 {
-				return fmt.Errorf("steps[%d]: analyze at weight 100 has no stable traffic to compare with", i)
-			}
-			if err := s.validateAnalyze(*step.Analyze); err != nil {
-				return fmt.Errorf("steps[%d]: analyze.%w", i, err)
-			}
-		default:
+		if step == nil {
 			return fmt.Errorf("steps[%d]: one of setWeight, pause, analyze is required", i)
+		}
+		if err := step.validate(s, s.Steps[:i]); err != nil {
+			return fmt.Errorf("steps[%d]: %w", i, err)
 		}
 	}
 	return nil
@@ -136,18 +101,6 @@ func (s Spec) validateChecks() error {
 	return nil
 }
 
-func (s Spec) validateAnalyze(step Analyze) error {
-	if s.Checks[step.Check].cacheSensitive() {
-		if step.WarmUp.Timeout <= s.plateauTime() {
-			return fmt.Errorf("warmUp.timeout must exceed %s, the time needed to observe a plateau", s.plateauTime())
-		}
-		if step.WarmUp.MinHitRatePercent == nil {
-			return fmt.Errorf("warmUp.minHitRatePercent is required, because check %s has no preset with a default", step.Check)
-		}
-	}
-	return s.validateSampling(step)
-}
-
 func (s Spec) validateReplacement() error {
 	if s.maxPods() < 2 {
 		return errors.New("replacement.maxSurge 0 needs stableReplicas of at least 2, or no pod is left to serve")
@@ -155,18 +108,8 @@ func (s Spec) validateReplacement() error {
 	if s.Replacement.WarmUpTimeout <= s.plateauTime() {
 		return fmt.Errorf("replacement.warmUpTimeout must exceed %s, the time needed to observe a plateau", s.plateauTime())
 	}
-	if err := s.validateSampling(s.Replacement.HealthCheck); err != nil {
+	if err := s.Replacement.HealthCheck.validateSampling(s); err != nil {
 		return fmt.Errorf("replacement.healthCheck.%w", err)
-	}
-	return nil
-}
-
-func (s Spec) validateSampling(check Analyze) error {
-	if check.FailureLimit >= check.Count {
-		return errors.New("failureLimit must be below count")
-	}
-	if sampling := s.samplingTime(check); check.Timeout <= sampling {
-		return fmt.Errorf("timeout must exceed %s, the time its samples take", sampling)
 	}
 	return nil
 }
@@ -182,22 +125,22 @@ func (s Spec) plateauTime() time.Duration {
 	return WarmUpWindows * s.Window
 }
 
-func (s Spec) samplingTime(step Analyze) time.Duration {
-	return s.Window + time.Duration(step.Count-1)*step.Interval
-}
-
 func (s Spec) signals() []Signal {
 	criteria := slices.Clone(s.Checks[s.Replacement.HealthCheck.Check])
 	for _, step := range s.Steps {
-		if step.Analyze != nil {
-			criteria = append(criteria, s.Checks[step.Analyze.Check]...)
+		if analyze, ok := step.(Analyze); ok {
+			criteria = append(criteria, s.Checks[analyze.Check]...)
 		}
 	}
 	return criteria.signals()
 }
 
 func (s Spec) stepsHash() string {
+	var steps []hashedStep
+	for _, step := range s.Steps {
+		steps = append(steps, step.hashed())
+	}
 	hash := fnv.New64a()
-	_ = json.NewEncoder(hash).Encode(s.Steps)
+	_ = json.NewEncoder(hash).Encode(steps)
 	return fmt.Sprintf("%016x", hash.Sum64())
 }

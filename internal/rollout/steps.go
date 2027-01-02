@@ -2,10 +2,41 @@ package rollout
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
 )
+
+type Step interface {
+	run(ctx context.Context, t *tick) error
+	validate(spec Spec, earlier []Step) error
+	hashed() hashedStep
+}
+
+type hashedStep struct {
+	SetWeight *int
+	Pause     *time.Duration
+	Analyze   *Analyze
+}
+
+type SetWeight int
+
+type Pause time.Duration
+
+type Analyze struct {
+	Check        string
+	WarmUp       WarmUp
+	Interval     time.Duration
+	Count        int
+	FailureLimit int
+	Timeout      time.Duration
+}
+
+type WarmUp struct {
+	Timeout           time.Duration
+	MinHitRatePercent *int
+}
 
 func (t *tick) progress(ctx context.Context) error {
 	if hash := t.spec.stepsHash(); hash != t.state.StepsHash {
@@ -22,25 +53,7 @@ func (t *tick) progress(ctx context.Context) error {
 			t.state.Canary.Version, t.state.Stable.Version))
 		return nil
 	}
-	step := t.spec.Steps[t.state.Step]
-	switch {
-	case step.SetWeight != nil:
-		return t.setWeight(ctx, *step.SetWeight)
-	case step.Pause != nil:
-		t.waitOut(*step.Pause)
-		return nil
-	case !t.state.RouterRestartedAt.IsZero():
-		return t.waitForWarmRouter(ctx)
-	case t.state.WarmedAt.IsZero() && t.spec.Checks[step.Analyze.Check].cacheSensitive():
-		return t.warmUp(ctx, *step.Analyze)
-	default:
-		passed, err := t.analyze(ctx, *step.Analyze)
-		if passed {
-			t.state.Replacement = ReplacementChecked
-			t.enterStep(t.state.Step + 1)
-		}
-		return err
-	}
+	return t.spec.Steps[t.state.Step].run(ctx, t)
 }
 
 func (t *tick) enterStep(index int) {
@@ -61,8 +74,8 @@ func (t *tick) resetSamples() {
 	t.state.BelowStableSince = time.Time{}
 }
 
-func (t *tick) setWeight(ctx context.Context, percent int) error {
-	done, err := t.moveTo(ctx, t.spec.layoutFor(percent))
+func (w SetWeight) run(ctx context.Context, t *tick) error {
+	done, err := t.moveTo(ctx, t.spec.layoutFor(int(w)))
 	if !done || err != nil {
 		return err
 	}
@@ -72,14 +85,94 @@ func (t *tick) setWeight(ctx context.Context, percent int) error {
 	return nil
 }
 
-func (t *tick) waitOut(pause time.Duration) {
+func (w SetWeight) validate(Spec, []Step) error {
+	return nil
+}
+
+func (w SetWeight) hashed() hashedStep {
+	return hashedStep{SetWeight: new(int(w))}
+}
+
+func (p Pause) run(_ context.Context, t *tick) error {
+	pause := time.Duration(p)
 	end := t.state.StepStartedAt.Add(pause)
 	if t.now.Before(end) {
 		t.waitUntil(end, fmt.Sprintf("the pause of %s to end", pause))
-		return
+		return nil
 	}
 	t.enterStep(t.state.Step + 1)
 	t.decide("PauseEnded", fmt.Sprintf("the pause of %s is over", pause))
+	return nil
+}
+
+func (p Pause) validate(Spec, []Step) error {
+	if p <= 0 {
+		return errors.New("pause must be positive")
+	}
+	return nil
+}
+
+func (p Pause) hashed() hashedStep {
+	return hashedStep{Pause: new(time.Duration(p))}
+}
+
+func (a Analyze) run(ctx context.Context, t *tick) error {
+	if !t.state.RouterRestartedAt.IsZero() {
+		return t.waitForWarmRouter(ctx)
+	}
+	if t.state.WarmedAt.IsZero() && t.spec.Checks[a.Check].cacheSensitive() {
+		return t.warmUp(ctx, a)
+	}
+	passed, err := t.analyze(ctx, a)
+	if passed {
+		t.state.Replacement = ReplacementChecked
+		t.enterStep(t.state.Step + 1)
+	}
+	return err
+}
+
+func (a Analyze) validate(spec Spec, earlier []Step) error {
+	switch lastWeight(earlier) {
+	case 0:
+		return errors.New("analyze needs an earlier setWeight above 0")
+	case 100:
+		return errors.New("analyze at weight 100 has no stable traffic to compare with")
+	}
+	if spec.Checks[a.Check].cacheSensitive() {
+		if a.WarmUp.Timeout <= spec.plateauTime() {
+			return fmt.Errorf("analyze.warmUp.timeout must exceed %s, the time needed to observe a plateau", spec.plateauTime())
+		}
+		if a.WarmUp.MinHitRatePercent == nil {
+			return fmt.Errorf("analyze.warmUp.minHitRatePercent is required, because check %s has no preset with a default", a.Check)
+		}
+	}
+	if err := a.validateSampling(spec); err != nil {
+		return fmt.Errorf("analyze.%w", err)
+	}
+	return nil
+}
+
+func (a Analyze) validateSampling(spec Spec) error {
+	if a.FailureLimit >= a.Count {
+		return errors.New("failureLimit must be below count")
+	}
+	if sampling := spec.Window + time.Duration(a.Count-1)*a.Interval; a.Timeout <= sampling {
+		return fmt.Errorf("timeout must exceed %s, the time its samples take", sampling)
+	}
+	return nil
+}
+
+func (a Analyze) hashed() hashedStep {
+	return hashedStep{Analyze: &a}
+}
+
+func lastWeight(steps []Step) SetWeight {
+	for _, step := range slices.Backward(steps) {
+		if weight, ok := step.(SetWeight); ok {
+			return weight
+		}
+	}
+	return 0
 }
 
 func (t *tick) warmUp(ctx context.Context, step Analyze) error {

@@ -122,7 +122,7 @@ func TestWarmUpDefaultsComeFromThePreset(t *testing.T) {
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			step := toStep(v1alpha1.Step{Analyze: &v1alpha1.Analyze{Check: test.check, WarmUp: test.warmUp}}, parseTestPresets(t))
-			if got := step.Analyze.WarmUp; !reflect.DeepEqual(got, test.want) {
+			if got := step.(rollout.Analyze).WarmUp; !reflect.DeepEqual(got, test.want) {
 				t.Errorf("warmUp = %+v, want %+v", got, test.want)
 			}
 		})
